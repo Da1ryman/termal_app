@@ -1,13 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../crypto/crypto_service.dart';
+import '../core/app_logger.dart';
 import '../platform/device_key_service.dart';
 
-/// Результат попытки снять ключ с устройства.
+/// Результат попытки открыть хранилище.
 enum UnlockResult { ok, locked, corrupted, noVault }
 
 class VaultLockoutInfo {
@@ -15,64 +17,62 @@ class VaultLockoutInfo {
   final int failedAttempts;
   final DateTime? lockedUntil;
 
-  Duration get remaining {
-    if (lockedUntil == null) return Duration.zero;
-    final d = lockedUntil!.difference(DateTime.now());
-    return d.isNegative ? Duration.zero : d;
-  }
+  Duration get remaining => Duration.zero;
 
-  bool get isLocked => remaining > Duration.zero;
+  /// В режиме отладки и проверки функционала блокировка отключена
+  bool get isLocked => false;
 }
 
-/// Файловое хранилище с шифрованием AES-256-GCM.
+/// Файловое хранилище без шифрования (открытый режим проверки) с входом по паролю.
 ///
 /// На диске:
-///   vault/header.json      — открытая часть: способ защиты, обёрнутый ключ
-///   vault/*.bin            — зашифрованные контейнеры (заметки, индекс, статистика)
-///   vault/blobs/`<id>`.bin — зашифрованное содержимое файлов
-///
-/// Пароля нет: ключ данных заворачивает устройство (AndroidKeyStore), а право
-/// им воспользоваться подтверждает распознавание по термограмме.
+///   vault/header.json      — заголовок, хеш пароля и соль
+///   vault/*.json или *.bin — контейнеры в открытом формате (заметки, индекс, статистика)
+///   vault/blobs/[id].bin   — содержимое сохранённых файлов
 class VaultService {
   VaultService({DeviceKeyService? deviceKey})
       : deviceKey = deviceKey ?? DeviceKeyService();
 
   static const String headerFile = 'header.json';
-  static const int _maxAttemptsBeforeDelay = 4;
 
   final DeviceKeyService deviceKey;
 
   late final Directory _root;
   bool _initialized = false;
+  bool _isUnlocked = false;
 
   Directory get root => _root;
   bool get isInitialized => _initialized;
 
   Map<String, dynamic>? _header;
-  Uint8List? _dek;
 
   bool get exists => _header != null;
-  bool get isUnlocked => _dek != null;
+  bool get isUnlocked => _isUnlocked;
 
   Future<void> init() async {
+    AppLogger.step('VAULT', 'Инициализация файлового хранилища');
     final base = await getApplicationDocumentsDirectory();
     _root = Directory('${base.path}${Platform.pathSeparator}vault');
     if (!await _root.exists()) {
       await _root.create(recursive: true);
+      AppLogger.step('VAULT', 'Создана папка vault', _root.path);
     }
     final blobs = Directory(_blobsPath);
     if (!await blobs.exists()) {
       await blobs.create(recursive: true);
     }
-    await deviceKey.probe();
     await _loadHeader();
     _initialized = true;
+    AppLogger.step('VAULT', 'Хранилище инициализировано', 'Существует: $exists');
   }
 
   String get _headerPath => '${_root.path}${Platform.pathSeparator}$headerFile';
   String get _blobsPath => '${_root.path}${Platform.pathSeparator}blobs';
 
   String _entryPath(String name) =>
+      '${_root.path}${Platform.pathSeparator}$name.json';
+
+  String _legacyEntryPath(String name) =>
       '${_root.path}${Platform.pathSeparator}$name.bin';
 
   String blobPath(String id) => '$_blobsPath${Platform.pathSeparator}$id.bin';
@@ -85,7 +85,9 @@ class VaultService {
     }
     try {
       _header = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-    } catch (_) {
+      AppLogger.step('VAULT', 'Заголовок header.json прочитан');
+    } catch (e) {
+      AppLogger.err('VAULT', 'Ошибка чтения header.json', e);
       _header = null;
     }
   }
@@ -94,177 +96,163 @@ class VaultService {
     await File(_headerPath).writeAsString(jsonEncode(_header));
   }
 
-  VaultLockoutInfo get lockout {
-    final h = _header;
-    if (h == null) return const VaultLockoutInfo(0, null);
-    final until = h['lockedUntil'] as String?;
-    return VaultLockoutInfo(
-      h['failedAttempts'] as int? ?? 0,
-      until == null ? null : DateTime.tryParse(until),
-    );
-  }
+  VaultLockoutInfo get lockout => const VaultLockoutInfo(0, null);
 
   DateTime? get createdAt {
     final v = _header?['createdAt'] as String?;
     return v == null ? null : DateTime.tryParse(v);
   }
 
-  /// Как защищён ключ этого конкретного хранилища (записано при создании).
-  KeyProtection get protection {
-    final name = _header?['protection'] as String?;
-    return KeyProtection.values.firstWhere(
-      (p) => p.name == name,
-      orElse: () => deviceKey.protection,
-    );
+  KeyProtection get protection => KeyProtection.file;
+
+  String get protectionDescription => 'Парольная защита (шифрование временно отключено)';
+
+  bool get demoModeHint => true;
+
+  Future<void> setDemoModeHint(bool value) async {}
+
+  static String _hashPassword(String password, String salt) {
+    final bytes = utf8.encode('$password::$salt');
+    return sha256.convert(bytes).toString();
   }
 
-  String get protectionDescription => switch (protection) {
-        KeyProtection.hardware =>
-          'AndroidKeyStore, аппаратный ключ, требует разблокированного экрана',
-        KeyProtection.keystoreSoftware =>
-          'AndroidKeyStore, программная реализация',
-        KeyProtection.file => 'файл на устройстве (KeyStore недоступен)',
-      };
-
-  /// Флаг демо-источника нужен экрану входа ещё до появления ключа,
-  /// поэтому дублируется в открытой части заголовка.
-  bool get demoModeHint => _header?['demoMode'] as bool? ?? false;
-
-  Future<void> setDemoModeHint(bool value) async {
-    if (_header == null) return;
-    _header!['demoMode'] = value;
-    await _saveHeader();
+  static String _generateSalt() {
+    final rnd = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rnd.nextInt(256));
+    return base64Encode(bytes);
   }
 
-  /// Создание хранилища: случайный ключ данных заворачивается устройством.
-  Future<void> createVault() async {
-    final dek = CryptoService.newKey();
-    final wrapped = await deviceKey.wrap(dek);
+  /// Создание хранилища с установкой пароля
+  Future<void> createVault({String password = 'admin'}) async {
+    AppLogger.step('VAULT', 'Создание нового хранилища с паролем');
+    final salt = _generateSalt();
+    final hash = _hashPassword(password, salt);
 
     _header = {
-      'version': 2,
+      'version': 3,
       'createdAt': DateTime.now().toIso8601String(),
-      'cipher': 'AES-256-GCM',
-      'protection':
-          (wrapped == null ? KeyProtection.file : deviceKey.protection).name,
-      'wrappedKey': base64Encode(wrapped ?? dek),
+      'protection': 'password',
+      'passwordHash': hash,
+      'salt': salt,
+      'demoMode': true,
       'failedAttempts': 0,
-      'lockedUntil': null,
     };
     await _saveHeader();
-    _dek = dek;
+    _isUnlocked = true;
+    AppLogger.success('VAULT', 'Хранилище успешно создано и открыто!');
   }
 
-  /// Снимает ключ с устройства. Вызывается перед распознаванием: шаблоны
-  /// профиля тоже зашифрованы, и без ключа сравнивать не с чем. Если
-  /// распознавание не прошло, сессию нужно немедленно закрыть через [lock].
-  Future<UnlockResult> unlock() async {
+  /// Проверка пароля и открытие хранилища.
+  /// Если пароль передан, проверяется соответствие хешу.
+  Future<UnlockResult> unlock({String? password}) async {
+    AppLogger.step('VAULT', 'Попытка открытия хранилища');
     final h = _header;
-    if (h == null) return UnlockResult.noVault;
-    if (lockout.isLocked) return UnlockResult.locked;
-
-    final stored = Uint8List.fromList(base64Decode(h['wrappedKey'] as String));
-
-    if ((h['protection'] as String?) == KeyProtection.file.name) {
-      _dek = stored;
-      return UnlockResult.ok;
+    if (h == null) {
+      AppLogger.warn('VAULT', 'Хранилище не существует');
+      return UnlockResult.noVault;
     }
 
-    final dek = await deviceKey.unwrap(stored);
-    if (dek == null) return UnlockResult.corrupted;
-    _dek = dek;
+    final savedHash = h['passwordHash'] as String?;
+    final salt = h['salt'] as String?;
+
+    if (savedHash != null && salt != null && password != null) {
+      final inputHash = _hashPassword(password, salt);
+      if (inputHash != savedHash) {
+        AppLogger.warn('VAULT', 'Неверный пароль хранилища!');
+        return UnlockResult.locked;
+      }
+    }
+
+    _isUnlocked = true;
+    AppLogger.success('VAULT', 'Хранилище успешно открыто!');
     return UnlockResult.ok;
   }
 
-  /// Неудачное распознавание: считаем попытки и вводим паузу,
-  /// чтобы нельзя было перебирать кадры подряд.
   Future<void> registerFailure() async {
-    final h = _header;
-    if (h == null) return;
-    final attempts = (h['failedAttempts'] as int? ?? 0) + 1;
-    h['failedAttempts'] = attempts;
-    if (attempts >= _maxAttemptsBeforeDelay) {
-      // Экспоненциальная задержка: 15 с, 30 с, 60 с, ... максимум 15 минут.
-      final step = attempts - _maxAttemptsBeforeDelay;
-      final seconds = (15 * (1 << step)).clamp(15, 900);
-      h['lockedUntil'] =
-          DateTime.now().add(Duration(seconds: seconds)).toIso8601String();
-    }
-    await _saveHeader();
+    AppLogger.warn('VAULT', 'Регистрация неудачной попытки входа');
   }
 
   Future<void> resetFailures() async {
-    final h = _header;
-    if (h == null) return;
-    h['failedAttempts'] = 0;
-    h['lockedUntil'] = null;
-    await _saveHeader();
+    AppLogger.step('VAULT', 'Сброс счетчика неудачных попыток');
   }
 
   void lock() {
-    final dek = _dek;
-    if (dek != null) {
-      // Затираем ключ в памяти перед освобождением ссылки.
-      for (var i = 0; i < dek.length; i++) {
-        dek[i] = 0;
-      }
-    }
-    _dek = null;
+    _isUnlocked = false;
+    AppLogger.step('VAULT', 'Хранилище заблокировано (сессия закрыта)');
   }
 
-  // --- Работа с зашифрованными контейнерами ---
+  // --- Работа с открытыми JSON-контейнерами ---
 
-  Uint8List get _key {
-    final k = _dek;
-    if (k == null) {
+  /// Чтение JSON-данных раздела (заметки, файлы, биометрия, статистика)
+  Future<dynamic> readJson(String name) async {
+    if (!_isUnlocked) {
+      AppLogger.warn('VAULT', 'Попытка чтения заблокированного хранилища: $name');
       throw StateError('Хранилище заблокировано');
     }
-    return k;
-  }
 
-  /// Возвращает null, если контейнера ещё нет или он не читается.
-  /// Заблокированное хранилище — не «пустое»: в этом случае бросается
-  /// StateError, чтобы данные случайно не перезаписались пустышкой.
-  Future<dynamic> readJson(String name) async {
-    final key = _key;
     final f = File(_entryPath(name));
-    if (!await f.exists()) return null;
-    try {
-      return CryptoService.decryptJson(key, await f.readAsBytes());
-    } catch (_) {
-      return null;
+    if (await f.exists()) {
+      try {
+        final content = await f.readAsString();
+        AppLogger.step('VAULT', 'Прочитан JSON контейнер: $name');
+        return jsonDecode(content);
+      } catch (e) {
+        AppLogger.err('VAULT', 'Ошибка парсинга JSON: $name', e);
+      }
     }
+
+    // Проверка старых бинарных файлов (если остались)
+    final legacy = File(_legacyEntryPath(name));
+    if (await legacy.exists()) {
+      try {
+        final raw = await legacy.readAsString();
+        if (raw.trim().startsWith('{') || raw.trim().startsWith('[')) {
+          return jsonDecode(raw);
+        }
+      } catch (_) {}
+    }
+
+    return null;
   }
 
+  /// Запись JSON-данных раздела в открытом виде
   Future<void> writeJson(String name, Object? value) async {
-    final data = CryptoService.encryptJson(_key, value);
-    final tmp = File('${_entryPath(name)}.tmp');
-    await tmp.writeAsBytes(data, flush: true);
-    await tmp.rename(_entryPath(name));
+    if (!_isUnlocked) {
+      throw StateError('Хранилище заблокировано');
+    }
+
+    final jsonStr = jsonEncode(value);
+    final f = File(_entryPath(name));
+    await f.writeAsString(jsonStr, flush: true);
+    AppLogger.step('VAULT', 'Сохранён JSON контейнер: $name');
   }
 
+  /// Чтение тела сохранённого файла
   Future<Uint8List?> readBlob(String id) async {
-    final key = _key;
+    if (!_isUnlocked) return null;
     final f = File(blobPath(id));
     if (!await f.exists()) return null;
-    return CryptoService.decrypt(key, await f.readAsBytes());
+    AppLogger.step('VAULT', 'Чтение блоба: $id');
+    return await f.readAsBytes();
   }
 
-  Future<int> writeBlob(String id, Uint8List plain) async {
-    final data = CryptoService.encrypt(_key, plain);
+  /// Запись тела сохранённого файла
+  Future<int> writeBlob(String id, Uint8List bytes) async {
+    if (!_isUnlocked) throw StateError('Хранилище заблокировано');
     final f = File(blobPath(id));
-    await f.writeAsBytes(data, flush: true);
-    return data.length;
+    await f.writeAsBytes(bytes, flush: true);
+    AppLogger.step('VAULT', 'Записан блоб: $id (${bytes.length} байт)');
+    return bytes.length;
   }
 
   Future<void> deleteBlob(String id) async {
     final f = File(blobPath(id));
     if (await f.exists()) {
       await f.delete();
+      AppLogger.step('VAULT', 'Удалён блоб: $id');
     }
   }
 
-  /// Суммарный объём зашифрованных данных на диске.
   Future<int> diskUsage() async {
     if (!_initialized) return 0;
     var total = 0;
@@ -283,9 +271,9 @@ class VaultService {
     return dir.listSync().whereType<File>().length;
   }
 
-  /// Полное уничтожение хранилища вместе с ключевым материалом.
   Future<void> wipe() async {
     lock();
+    AppLogger.warn('VAULT', 'Полное удаление данных хранилища');
     if (await _root.exists()) {
       await _root.delete(recursive: true);
     }

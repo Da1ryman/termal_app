@@ -29,7 +29,7 @@ ACTIVITY_LOG.txt [Working Memory]:
 
 Part 2: [DYNAMIC] AGENT RUNTIME (AUTO-UPDATE ALLOWED)
 📍 CURRENT CONTEXT
-Current Activity: Thermal Vault: вход и регистрация только по термограмме, совмещённой с камерой; ключ хранилища защищён AndroidKeyStore.
+Current Activity: Убрано шифрование, восстановлен вход по паролю, закомментированы вызовы камер/FLIR, добавлено подробное сквозное логирование (AppLogger) для проверки основного функционала.
 User Identity & Style: Language: RU, Tech: Flutter/Dart, Tone: technical/direct
 Tech Stack: Flutter, Dart
 

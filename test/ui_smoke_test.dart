@@ -85,23 +85,20 @@ void main() {
     await pump(tester, const EnrollPage(), c);
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Тепловой профиль'), findsOneWidget);
-    expect(find.text('Снять эталон'), findsOneWidget);
-    // Пароля на экране быть не должно.
-    expect(find.text('Мастер-пароль'), findsNothing);
-    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Создание хранилища'), findsOneWidget);
+    expect(find.text('Создать хранилище и войти'), findsOneWidget);
+    expect(find.byType(TextField), findsWidgets);
   });
 
-  testWidgets('экран входа предлагает только термограмму', (tester) async {
+  testWidgets('экран входа предлагает вход по паролю', (tester) async {
     final c = await prepare(tester, createVault: true);
     c.vault.lock();
     c.state = AppLockState.locked;
 
     await pump(tester, const LockPage(), c);
 
-    expect(find.text('Войти по термограмме'), findsOneWidget);
-    expect(find.text('Мастер-пароль'), findsNothing);
-    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Войти в хранилище'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
   });
 
   testWidgets('разделы приложения открываются на пустом хранилище',

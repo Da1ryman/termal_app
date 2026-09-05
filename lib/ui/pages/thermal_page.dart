@@ -28,9 +28,9 @@ class _ThermalPageState extends State<ThermalPage> {
   @override
   void initState() {
     super.initState();
-    // Видоискатель нужен сразу: снимок камеры делается синхронно с тепловым.
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => context.read<VaultController>().startCamera());
+    // Видоискатель камеры временно отключен:
+    // WidgetsBinding.instance
+    //     .addPostFrameCallback((_) => context.read<VaultController>().startCamera());
   }
 
   Future<void> _capture() async {

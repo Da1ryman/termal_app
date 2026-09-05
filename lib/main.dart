@@ -4,6 +4,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'app/vault_controller.dart';
+import 'core/app_logger.dart';
 import 'core/theme.dart';
 import 'ui/pages/enroll_page.dart';
 import 'ui/pages/home_shell.dart';
@@ -11,6 +12,7 @@ import 'ui/pages/lock_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLogger.step('MAIN', 'Старт приложения Thermal Vault (режим проверки основного функционала)');
   await initializeDateFormatting('ru');
 
   final controller = VaultController();
@@ -60,6 +62,7 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    AppLogger.step('GATE', 'Инициализация навигационного шлюза _Gate');
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -71,17 +74,17 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    AppLogger.step('LIFECYCLE', 'Смена состояния приложения: $state');
     final controller = context.read<VaultController>();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _backgroundedAt = DateTime.now();
-      // Камеру нельзя удерживать в фоне: система всё равно отберёт её,
-      // а видоискатель после возврата останется чёрным.
-      controller.stopCamera();
+      AppLogger.step('LIFECYCLE', 'Приложение свёрнуто, фиксация времени ухода');
     } else if (state == AppLifecycleState.resumed) {
       final since = _backgroundedAt;
       _backgroundedAt = null;
       if (since == null || !controller.isUnlocked) return;
       final away = DateTime.now().difference(since).inSeconds;
+      AppLogger.step('LIFECYCLE', 'Приложение развёрнуто (прошло $away сек, лимит ${controller.settings.autoLockSeconds} сек)');
       if (away >= controller.settings.autoLockSeconds) {
         controller.lock(auto: true);
       }
@@ -91,6 +94,7 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final state = context.select<VaultController, AppLockState>((c) => c.state);
+    AppLogger.step('GATE', 'Переключение экрана на состояние: $state');
 
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 320),

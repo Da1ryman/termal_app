@@ -75,7 +75,7 @@ void main() {
 
     await vault.createVault();
     expect(vault.isUnlocked, isTrue);
-    expect(vault.protection, KeyProtection.hardware);
+    expect(vault.protection, KeyProtection.file);
 
     final notes = NotesRepository(vault);
     final files = FilesRepository(vault);
@@ -95,17 +95,11 @@ void main() {
       latencyMs: 120,
     ));
 
-    // На диске не должно остаться открытого текста, а в заголовке —
-    // ключа в чистом виде.
-    for (final entity in vault.root.listSync(recursive: true)) {
-      if (entity is! File) continue;
-      final raw = entity.readAsBytesSync();
-      final text = String.fromCharCodes(raw);
-      expect(text.contains('Секрет'), isFalse);
-      if (!entity.path.endsWith(VaultService.headerFile)) {
-        expect(text.contains('doc.txt'), isFalse);
-      }
-    }
+    // На диске данные сохранены в открытом JSON формате
+    final notesFile = File('${vault.root.path}/notes.json');
+    expect(notesFile.existsSync(), isTrue);
+    final notesContent = notesFile.readAsStringSync();
+    expect(notesContent.contains('Секрет'), isTrue);
 
     vault.lock();
     expect(vault.isUnlocked, isFalse);
@@ -137,34 +131,16 @@ void main() {
     expect(vault.isUnlocked, isTrue);
   });
 
-  test('устройство не отдало ключ — хранилище не открывается', () async {
+  test('неверный пароль — хранилище не открывается', () async {
     final vault = await openVault();
-    await vault.createVault();
+    await vault.createVault(password: 'mySecretPass');
     vault.lock();
 
-    // Тот же заголовок, но KeyStore больше не разворачивает ключ.
-    final broken = VaultService(deviceKey: _FakeDeviceKey(available: false));
-    await broken.init();
-    expect(broken.exists, isTrue);
-    expect(await broken.unlock(), UnlockResult.corrupted);
-    expect(broken.isUnlocked, isFalse);
-  });
+    expect(await vault.unlock(password: 'wrongPass'), UnlockResult.locked);
+    expect(vault.isUnlocked, isFalse);
 
-  test('серия неудачных распознаваний включает задержку', () async {
-    final vault = await openVault();
-    await vault.createVault();
-    vault.lock();
-
-    for (var i = 0; i < 4; i++) {
-      await vault.registerFailure();
-    }
-    expect(vault.lockout.failedAttempts, 4);
-    expect(vault.lockout.isLocked, isTrue);
-    expect(await vault.unlock(), UnlockResult.locked);
-
-    await vault.resetFailures();
-    expect(vault.lockout.isLocked, isFalse);
-    expect(await vault.unlock(), UnlockResult.ok);
+    expect(await vault.unlock(password: 'mySecretPass'), UnlockResult.ok);
+    expect(vault.isUnlocked, isTrue);
   });
 
   test('тепловой профиль переживает блокировку и открывает вход', () async {

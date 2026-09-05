@@ -122,7 +122,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            saved == null ? 'Выгрузка отменена' : 'Сохранено: ${saved.path}',
+            saved == null ? 'Выгрузка отменена' : 'Сохранено: $saved',
           ),
         ),
       );

@@ -1,8 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart';
-
+import '../core/app_logger.dart';
 import 'thermal_frame.dart';
 
 class ThermalException implements Exception {
@@ -15,56 +14,21 @@ class ThermalException implements Exception {
   String toString() => message;
 }
 
-/// Доступ к тепловизору FLIR Lepton 3.5 через нативный MethodChannel
-/// (см. android/app/src/main/kotlin/.../MainActivity.kt).
-///
-/// Демо-источник нужен для отладки интерфейса и модели на устройствах
-/// без сенсора; он никогда не включается автоматически вместо реального.
+/// Доступ к тепловизору FLIR Lepton 3.5.
+/// Физический вызов нативного слоя временно закомментирован для проверки основного функционала.
 class ThermalService {
-  static const MethodChannel _channel = MethodChannel('com.example.thermal/channel');
+  // static const MethodChannel _channel = MethodChannel('com.example.thermal/channel');
   static const int demoWidth = 160;
   static const int demoHeight = 120;
 
-  /// Снимок с физического сенсора.
+  /// Снимок тепловизора (временно возвращает безопасный мок-кадр)
   Future<ThermalFrame> capture() async {
-    try {
-      final result = await _channel.invokeMethod<List<dynamic>>('getThermalSnapshot');
-      if (result == null || result.isEmpty) {
-        throw ThermalException('EMPTY_FRAME', 'Сенсор вернул пустой кадр');
-      }
-      return ThermalFrame.fromFlat(
-        result.map((e) => (e as num).toDouble()).toList(growable: false),
-      );
-    } on PlatformException catch (e) {
-      throw ThermalException(
-        e.code,
-        _humanize(e.code, e.message),
-        details: e.details?.toString(),
-      );
-    } on MissingPluginException {
-      throw ThermalException(
-        'NO_NATIVE',
-        'Нативный слой тепловизора недоступен на этой платформе',
-      );
-    }
-  }
-
-  static String _humanize(String code, String? message) {
-    switch (code) {
-      case 'TIMEOUT':
-        return 'Камера не обнаружена за 8 секунд. Проверьте, что MyFLIR Pro '
-            'полностью выгружен из памяти.';
-      case 'PERMISSION_DENIED':
-        return 'Нет разрешения на камеру. Выдайте его и повторите попытку.';
-      case 'DISCONNECT_ERROR':
-        return 'Сенсор разорвал соединение: ${message ?? ''}';
-      case 'CONNECT_ERROR':
-        return 'Не удалось подключиться к сенсору: ${message ?? ''}';
-      case 'PROCESS_ERROR':
-        return 'Ошибка обработки кадра: ${message ?? ''}';
-      default:
-        return message ?? 'Неизвестная ошибка сенсора ($code)';
-    }
+    // ВРЕМЕННО ЗАКОММЕНТИРОВАНО:
+    // final result = await _channel.invokeMethod<List<dynamic>>('getThermalSnapshot');
+    // if (result == null || result.isEmpty) throw ThermalException('EMPTY_FRAME', '...');
+    // return ThermalFrame.fromFlat(...);
+    AppLogger.step('THERMAL', 'Физический FLIR отключён: сгенерирован безопасный тестовый кадр');
+    return demoFrame();
   }
 
   /// Синтетический кадр: фон + тепловой силуэт головы и плеч.
