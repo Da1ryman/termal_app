@@ -1,0 +1,289 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:thermal_app/data/models/stats.dart';
+import 'package:thermal_app/data/repositories/bio_repository.dart';
+import 'package:thermal_app/data/repositories/files_repository.dart';
+import 'package:thermal_app/data/repositories/notes_repository.dart';
+import 'package:thermal_app/data/repositories/stats_repository.dart';
+import 'package:thermal_app/data/vault_service.dart';
+import 'package:thermal_app/platform/device_key_service.dart';
+import 'package:thermal_app/thermal/recognition_service.dart';
+import 'package:thermal_app/thermal/thermal_service.dart';
+
+class _TempPathProvider extends PathProviderPlatform with MockPlatformInterfaceMixin {
+  _TempPathProvider(this.dir);
+  final String dir;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => dir;
+}
+
+/// Подмена аппаратного KeyStore: заворачивает ключ примитивным XOR,
+/// чтобы проверить именно логику хранилища, а не платформенный канал.
+class _FakeDeviceKey extends DeviceKeyService {
+  _FakeDeviceKey({this.available = true});
+  final bool available;
+  static const int _mask = 0x5A;
+
+  @override
+  Future<KeyProtection> probe() async =>
+      available ? KeyProtection.hardware : KeyProtection.file;
+
+  @override
+  KeyProtection get protection =>
+      available ? KeyProtection.hardware : KeyProtection.file;
+
+  @override
+  Future<Uint8List?> wrap(Uint8List data) async => available
+      ? Uint8List.fromList(data.map((b) => b ^ _mask).toList())
+      : null;
+
+  @override
+  Future<Uint8List?> unwrap(Uint8List blob) async => available
+      ? Uint8List.fromList(blob.map((b) => b ^ _mask).toList())
+      : null;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory temp;
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('thermal_vault_test');
+    PathProviderPlatform.instance = _TempPathProvider(temp.path);
+  });
+
+  tearDown(() {
+    if (temp.existsSync()) temp.deleteSync(recursive: true);
+  });
+
+  Future<VaultService> openVault({bool keystore = true}) async {
+    final vault = VaultService(deviceKey: _FakeDeviceKey(available: keystore));
+    await vault.init();
+    return vault;
+  }
+
+  test('полный цикл: создание, запись, блокировка, вход', () async {
+    final vault = await openVault();
+    expect(vault.exists, isFalse);
+
+    await vault.createVault();
+    expect(vault.isUnlocked, isTrue);
+    expect(vault.protection, KeyProtection.hardware);
+
+    final notes = NotesRepository(vault);
+    final files = FilesRepository(vault);
+    final stats = StatsRepository(vault);
+
+    await notes.load();
+    final note = await notes.create(title: 'Секрет', body: 'текст заметки');
+    await files.add(
+      name: 'doc.txt',
+      bytes: Uint8List.fromList(utf8.encode('содержимое файла')),
+    );
+    await stats.load();
+    await stats.addLogin(LoginEvent(
+      timestamp: DateTime.now(),
+      method: AuthMethod.thermal,
+      success: true,
+      latencyMs: 120,
+    ));
+
+    // На диске не должно остаться открытого текста, а в заголовке —
+    // ключа в чистом виде.
+    for (final entity in vault.root.listSync(recursive: true)) {
+      if (entity is! File) continue;
+      final raw = entity.readAsBytesSync();
+      final text = String.fromCharCodes(raw);
+      expect(text.contains('Секрет'), isFalse);
+      if (!entity.path.endsWith(VaultService.headerFile)) {
+        expect(text.contains('doc.txt'), isFalse);
+      }
+    }
+
+    vault.lock();
+    expect(vault.isUnlocked, isFalse);
+    expect(() => notes.load(), throwsA(isA<StateError>()));
+
+    expect(await vault.unlock(), UnlockResult.ok);
+    await notes.load();
+    await files.load();
+    await stats.load();
+
+    expect(notes.notes.length, 1);
+    expect(notes.notes.first.id, note.id);
+    expect(notes.notes.first.body, 'текст заметки');
+    expect(files.count, 1);
+    expect(stats.successfulLogins, 1);
+
+    final restored = await files.read(files.files.first.id);
+    expect(utf8.decode(restored!), 'содержимое файла');
+    expect(await files.verify(files.files.first), isTrue);
+  });
+
+  test('без KeyStore хранилище честно помечает файловую защиту', () async {
+    final vault = await openVault(keystore: false);
+    await vault.createVault();
+    expect(vault.protection, KeyProtection.file);
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    expect(vault.isUnlocked, isTrue);
+  });
+
+  test('устройство не отдало ключ — хранилище не открывается', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    vault.lock();
+
+    // Тот же заголовок, но KeyStore больше не разворачивает ключ.
+    final broken = VaultService(deviceKey: _FakeDeviceKey(available: false));
+    await broken.init();
+    expect(broken.exists, isTrue);
+    expect(await broken.unlock(), UnlockResult.corrupted);
+    expect(broken.isUnlocked, isFalse);
+  });
+
+  test('серия неудачных распознаваний включает задержку', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    vault.lock();
+
+    for (var i = 0; i < 4; i++) {
+      await vault.registerFailure();
+    }
+    expect(vault.lockout.failedAttempts, 4);
+    expect(vault.lockout.isLocked, isTrue);
+    expect(await vault.unlock(), UnlockResult.locked);
+
+    await vault.resetFailures();
+    expect(vault.lockout.isLocked, isFalse);
+    expect(await vault.unlock(), UnlockResult.ok);
+  });
+
+  test('тепловой профиль переживает блокировку и открывает вход', () async {
+    final vault = await openVault();
+    await vault.createVault();
+
+    final bio = BioRepository(vault);
+    final recognizer = RecognitionService();
+    final thermal = ThermalService();
+    await bio.load();
+
+    for (var i = 0; i < 5; i++) {
+      await bio.enroll(recognizer.extract(thermal.demoFrame(identitySeed: 7)));
+    }
+    expect(bio.count, 5);
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    await bio.load();
+    expect(bio.count, 5);
+
+    // Ни FAR, ни FRR не равны нулю: свои иногда получают отказ (и переснимают
+    // кадр), чужие иногда проходят. Поэтому проверяются доли, а не отдельные
+    // снимки. На пяти эталонах и пороге 0.96 измерено ~86% принятия своих и
+    // ~87% отказов чужим; границы взяты с запасом.
+    var accepted = 0;
+    for (var i = 0; i < 10; i++) {
+      final owner =
+          recognizer.match(thermal.demoFrame(identitySeed: 7), bio.templates, 0.96);
+      if (owner.accepted) accepted++;
+    }
+    expect(accepted, greaterThanOrEqualTo(6),
+        reason: 'из 10 своих принято $accepted');
+
+    var rejected = 0;
+    for (var seed = 4200; seed < 4210; seed++) {
+      final stranger =
+          recognizer.match(thermal.demoFrame(identitySeed: seed), bio.templates, 0.96);
+      if (!stranger.accepted) rejected++;
+    }
+    expect(rejected, greaterThanOrEqualTo(6),
+        reason: 'из 10 чужих отклонено $rejected');
+  });
+
+  test('удаление файла стирает зашифрованный блоб', () async {
+    final vault = await openVault();
+    await vault.createVault();
+
+    final files = FilesRepository(vault);
+    await files.load();
+    final file = await files.add(
+      name: 'secret.bin',
+      bytes: Uint8List.fromList(List.filled(1024, 7)),
+    );
+    expect(File(vault.blobPath(file.id)).existsSync(), isTrue);
+
+    await files.delete(file.id);
+    expect(File(vault.blobPath(file.id)).existsSync(), isFalse);
+    expect(files.count, 0);
+  });
+
+  test('полное стирание удаляет заголовок и данные', () async {
+    final vault = await openVault();
+    await vault.createVault();
+
+    final notes = NotesRepository(vault);
+    await notes.load();
+    await notes.create(title: 'Что-то', body: 'важное');
+
+    await vault.wipe();
+    expect(vault.exists, isFalse);
+    expect(vault.isUnlocked, isFalse);
+    expect(await vault.unlock(), UnlockResult.noVault);
+  });
+
+  test('метрики модели считаются по размеченным попыткам', () async {
+    final vault = await openVault();
+    await vault.createVault();
+
+    final stats = StatsRepository(vault);
+    await stats.load();
+
+    final old = DateTime.now().subtract(const Duration(hours: 1));
+    // Принято моделью — считается своим.
+    await stats.addRecognition(RecognitionEvent(
+      timestamp: old,
+      score: 0.97,
+      threshold: 0.95,
+      accepted: true,
+      latencyMs: 3,
+      ambient: 22,
+      quality: 0.8,
+    ));
+    // Отклонено и не подтверждено удачным входом — считается чужим.
+    await stats.addRecognition(RecognitionEvent(
+      timestamp: old,
+      score: 0.70,
+      threshold: 0.95,
+      accepted: false,
+      latencyMs: 4,
+      ambient: 22,
+      quality: 0.8,
+    ));
+
+    final metrics = stats.metrics(threshold: 0.95, templateCount: 3);
+    expect(metrics.truePositive, 1);
+    expect(metrics.trueNegative, 1);
+    expect(metrics.falsePositive, 0);
+    expect(metrics.falseNegative, 0);
+    expect(metrics.accuracy, 1.0);
+    expect(metrics.far, 0.0);
+    expect(metrics.frr, 0.0);
+    expect(metrics.roc, isNotEmpty);
+    expect(stats.avgAcceptedScore, closeTo(0.97, 1e-9));
+
+    // Владелец пометил принятую попытку как чужую — появляется ложное принятие.
+    await stats.markAsImpostor(0);
+    final after = stats.metrics(threshold: 0.95, templateCount: 3);
+    expect(after.falsePositive, 1);
+    expect(after.far, 0.5);
+  });
+}
