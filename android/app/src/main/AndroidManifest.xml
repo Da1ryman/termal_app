@@ -8,7 +8,7 @@
          быстрого входа. -->
     <application
         android:label="Thermal Vault"
-        android:name="${applicationName}"
+        android:name=".MainApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher">
         <activity

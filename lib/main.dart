@@ -4,7 +4,6 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'app/vault_controller.dart';
-import 'core/app_logger.dart';
 import 'core/theme.dart';
 import 'ui/pages/enroll_page.dart';
 import 'ui/pages/home_shell.dart';
@@ -12,7 +11,6 @@ import 'ui/pages/lock_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  AppLogger.step('MAIN', 'Старт приложения Thermal Vault (режим проверки основного функционала)');
   await initializeDateFormatting('ru');
 
   final controller = VaultController();

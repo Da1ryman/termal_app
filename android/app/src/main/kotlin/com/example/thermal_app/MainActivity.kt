@@ -11,12 +11,17 @@ import com.flir.thermalsdk.image.ThermalImage
 import com.flir.thermalsdk.image.ThermalValue
 import com.flir.thermalsdk.live.streaming.ThermalImageStreamListener
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.example.thermal/channel"
     private var camera: Camera? = null
+
+    override fun getRenderMode(): RenderMode {
+        return RenderMode.texture
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

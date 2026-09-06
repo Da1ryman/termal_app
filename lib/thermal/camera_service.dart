@@ -25,7 +25,6 @@ class CameraService {
     _probed = true;
     try {
       _cameras = await availableCameras();
-      AppLogger.step('CAMERA', 'Сканирование доступных камер: обнаружено ${_cameras.length}');
     } on CameraException catch (e) {
       lastError = e.description;
       _cameras = const [];
@@ -44,7 +43,6 @@ class CameraService {
 
   /// Запуск видоискателя камеры (по умолчанию фронтальная для распознавания лица).
   Future<bool> start({bool front = true}) async {
-    AppLogger.step('CAMERA', 'Запуск камеры (режим: ${front ? "фронтальная" : "основная"})...');
     if (!await probe()) {
       AppLogger.warn('CAMERA', 'Камеры недоступны, запуск отменен');
       return false;
@@ -61,7 +59,6 @@ class CameraService {
     if (current != null &&
         current.value.isInitialized &&
         current.description == description) {
-      AppLogger.step('CAMERA', 'Камера уже активна с нужным направлением');
       return true;
     }
 
@@ -132,13 +129,34 @@ class CameraService {
     return await shot.readAsBytes();
   }
 
-  /// Остановка видоискателя
+  /// Приостановка превью камеры для блокировки выделения новых буферов
+  Future<void> pause() async {
+    final c = _controller;
+    if (c != null && c.value.isInitialized && !c.value.isPreviewPaused) {
+      try {
+        await c.pausePreview();
+      } catch (_) {}
+    }
+  }
+
+  /// Возобновление превью камеры
+  Future<void> resume() async {
+    final c = _controller;
+    if (c != null && c.value.isInitialized && c.value.isPreviewPaused) {
+      try {
+        await c.resumePreview();
+      } catch (_) {}
+    }
+  }
+
+  /// Остановка видоискателя и освобождение ресурсов камеры
   Future<void> stop() async {
     final c = _controller;
     _controller = null;
     if (c != null) {
-      AppLogger.step('CAMERA', 'Остановка и освобождение ресурсов камеры');
-      await c.dispose();
+      try {
+        await c.dispose();
+      } catch (_) {}
     }
   }
 }

@@ -50,12 +50,10 @@ class VaultService {
   bool get isUnlocked => _isUnlocked;
 
   Future<void> init() async {
-    AppLogger.step('VAULT', 'Инициализация файлового хранилища');
     final base = await getApplicationDocumentsDirectory();
     _root = Directory('${base.path}${Platform.pathSeparator}vault');
     if (!await _root.exists()) {
       await _root.create(recursive: true);
-      AppLogger.step('VAULT', 'Создана папка vault', _root.path);
     }
     final blobs = Directory(_blobsPath);
     if (!await blobs.exists()) {
@@ -63,7 +61,6 @@ class VaultService {
     }
     await _loadHeader();
     _initialized = true;
-    AppLogger.step('VAULT', 'Хранилище инициализировано', 'Существует: $exists');
   }
 
   String get _headerPath => '${_root.path}${Platform.pathSeparator}$headerFile';
@@ -85,7 +82,6 @@ class VaultService {
     }
     try {
       _header = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      AppLogger.step('VAULT', 'Заголовок header.json прочитан');
     } catch (e) {
       AppLogger.err('VAULT', 'Ошибка чтения header.json', e);
       _header = null;
@@ -171,13 +167,10 @@ class VaultService {
     AppLogger.warn('VAULT', 'Регистрация неудачной попытки входа');
   }
 
-  Future<void> resetFailures() async {
-    AppLogger.step('VAULT', 'Сброс счетчика неудачных попыток');
-  }
+  Future<void> resetFailures() async {}
 
   void lock() {
     _isUnlocked = false;
-    AppLogger.step('VAULT', 'Хранилище заблокировано (сессия закрыта)');
   }
 
   // --- Работа с открытыми JSON-контейнерами ---

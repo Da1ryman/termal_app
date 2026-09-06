@@ -71,11 +71,9 @@ class VaultController extends ChangeNotifier {
   bool get cameraAvailable => camera.hasCameras;
 
   Future<void> init() async {
-    AppLogger.step('INIT', 'Инициализация VaultController');
     await vault.init();
     settings.demoMode = true;
     state = vault.exists ? AppLockState.locked : AppLockState.needsEnrollment;
-    AppLogger.step('ROUTING', 'Определено начальное состояние: $state');
     notifyListeners();
   }
 
@@ -104,6 +102,8 @@ class VaultController extends ChangeNotifier {
 
     final result = await vault.unlock(bypassPassword: true);
     if (result == UnlockResult.ok) {
+      await camera.stop();
+      faceDetector.dispose();
       await _loadAll();
       state = AppLockState.unlocked;
       sessionStarted = DateTime.now();
@@ -273,7 +273,6 @@ class VaultController extends ChangeNotifier {
   }
 
   void _closeSession() {
-    AppLogger.step('SESSION', 'Сессия заблокирована');
     vault.lock();
     notes.clearMemory();
     files.clearMemory();

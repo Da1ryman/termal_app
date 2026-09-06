@@ -28,6 +28,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
   String? _error;
   Uint8List? _lastCapturedBytes;
   DetectedFaceFeatures? _faceFeatures;
+  VaultController? _vaultController;
 
   late final AnimationController _shake = AnimationController(
     vsync: this,
@@ -37,13 +38,19 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
-    AppLogger.step('UI', 'Открыт экран LockPage (ожидание распознавания лица)');
     WidgetsBinding.instance.addPostFrameCallback((_) => _initCamera());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _vaultController = context.read<VaultController>();
   }
 
   @override
   void dispose() {
     _shake.dispose();
+    _vaultController?.camera.stop();
     super.dispose();
   }
 
@@ -78,6 +85,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
 
     try {
       final shot = await controller.camera.capturePicture();
+      await controller.camera.pause();
       if (shot == null) {
         // Если камера недоступна на устройстве/эмуляторе, используем тестовую валидацию
         AppLogger.warn('CAMERA', 'Не удалось получить снимок с камеры (используется демо-скан)');
@@ -93,6 +101,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
       _handleScanResult(features, bytes);
     } catch (e) {
       AppLogger.err('FACE_AUTH', 'Ошибка процесса сканирования лица', e);
+      await controller.camera.resume();
       if (mounted) {
         setState(() {
           _busy = false;
@@ -106,14 +115,16 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
   /// Обработка результата детекции
   Future<void> _handleScanResult(DetectedFaceFeatures features, Uint8List? bytes) async {
     if (!mounted) return;
+    final controller = context.read<VaultController>();
     setState(() {
       _faceFeatures = features;
     });
 
     if (features.isValid) {
-      final controller = context.read<VaultController>();
+      await controller.camera.stop();
       final ok = await controller.unlockWithFace(features, photoBytes: bytes);
       if (!ok && mounted) {
+        await controller.camera.resume();
         setState(() {
           _busy = false;
           _error = 'Ошибка при открытии хранилища';
@@ -121,6 +132,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
         _shake.forward(from: 0);
       }
     } else {
+      await controller.camera.resume();
       setState(() {
         _busy = false;
         final missing = features.missingParts.join(', ');
@@ -147,6 +159,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
     return Scaffold(
       body: AuroraBackground(
         intensity: 0.8,
+        animated: false,
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(

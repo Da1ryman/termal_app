@@ -94,7 +94,7 @@ class FaceDetectorService {
         enableContours: false,
         enableClassification: false,
         performanceMode: FaceDetectorMode.fast,
-        minFaceSize: 0.15,
+        minFaceSize: 0.35,
       ),
     );
   }
