@@ -92,7 +92,6 @@ class VaultController extends ChangeNotifier {
   // --- Вход по распознаванию лица (вместо пароля) ---
 
   Future<bool> unlockWithFace(DetectedFaceFeatures features, {Uint8List? photoBytes}) async {
-    AppLogger.step('AUTH', 'Проверка условий входа по распознаванию лица...');
     if (!features.isValid) {
       AppLogger.warn('AUTH', 'Вход отклонён: отсутствуют обязательные зоны (${features.missingParts.join(", ")})');
       notifyListeners();
@@ -103,7 +102,7 @@ class VaultController extends ChangeNotifier {
       await vault.createVault(password: 'face_auth');
     }
 
-    final result = await vault.unlock(password: 'face_auth');
+    final result = await vault.unlock(bypassPassword: true);
     if (result == UnlockResult.ok) {
       await _loadAll();
       state = AppLockState.unlocked;

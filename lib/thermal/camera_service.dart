@@ -69,7 +69,7 @@ class CameraService {
 
     final newController = CameraController(
       description,
-      ResolutionPreset.high,
+      ResolutionPreset.medium,
       enableAudio: false,
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
@@ -77,7 +77,6 @@ class CameraService {
     try {
       await newController.initialize();
       _controller = newController;
-      AppLogger.success('CAMERA', 'Видеопоток камеры запущен (${description.lensDirection})');
       return true;
     } on CameraException catch (e) {
       lastError = e.description ?? e.code;
@@ -113,9 +112,7 @@ class CameraService {
     }
 
     try {
-      AppLogger.step('CAMERA', 'Выполняется захват фотокадра...');
       final shot = await c.takePicture();
-      AppLogger.success('CAMERA', 'Кадр захвачен: ${shot.path}');
       return shot;
     } on CameraException catch (e) {
       lastError = e.description ?? e.code;

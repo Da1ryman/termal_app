@@ -143,28 +143,27 @@ class VaultService {
   }
 
   /// Проверка пароля и открытие хранилища.
-  /// Если пароль передан, проверяется соответствие хешу.
-  Future<UnlockResult> unlock({String? password}) async {
-    AppLogger.step('VAULT', 'Попытка открытия хранилища');
+  /// Если bypassPassword == true, пароль не проверяется (вход по лицу).
+  Future<UnlockResult> unlock({String? password, bool bypassPassword = false}) async {
     final h = _header;
     if (h == null) {
-      AppLogger.warn('VAULT', 'Хранилище не существует');
       return UnlockResult.noVault;
     }
 
-    final savedHash = h['passwordHash'] as String?;
-    final salt = h['salt'] as String?;
+    if (!bypassPassword && password != null) {
+      final savedHash = h['passwordHash'] as String?;
+      final salt = h['salt'] as String?;
 
-    if (savedHash != null && salt != null && password != null) {
-      final inputHash = _hashPassword(password, salt);
-      if (inputHash != savedHash) {
-        AppLogger.warn('VAULT', 'Неверный пароль хранилища!');
-        return UnlockResult.locked;
+      if (savedHash != null && salt != null) {
+        final inputHash = _hashPassword(password, salt);
+        if (inputHash != savedHash) {
+          AppLogger.warn('VAULT', 'Неверный пароль хранилища!');
+          return UnlockResult.locked;
+        }
       }
     }
 
     _isUnlocked = true;
-    AppLogger.success('VAULT', 'Хранилище успешно открыто!');
     return UnlockResult.ok;
   }
 

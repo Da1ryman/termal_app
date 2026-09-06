@@ -91,9 +91,9 @@ class FaceDetectorService {
     return _detector ??= FaceDetector(
       options: FaceDetectorOptions(
         enableLandmarks: true,
-        enableContours: true,
+        enableContours: false,
         enableClassification: false,
-        performanceMode: FaceDetectorMode.accurate,
+        performanceMode: FaceDetectorMode.fast,
         minFaceSize: 0.15,
       ),
     );
@@ -107,8 +107,6 @@ class FaceDetectorService {
 
   /// Анализ фото из файла с проверкой всех ключевых областей
   Future<DetectedFaceFeatures> analyzeImageFile(String filePath) async {
-    AppLogger.step('FACE_ML', 'Запуск анализа снимка лица через Google ML Kit', filePath);
-
     if (!isSupported) {
       AppLogger.warn('FACE_ML', 'Платформа не поддерживает нативный ML Kit (демо-режим входа)');
       return _generateDemoFace();
@@ -140,8 +138,6 @@ class FaceDetectorService {
       final face = faces.first;
       final box = face.boundingBox;
 
-      AppLogger.step('FACE_ML', 'Обнаружено лиц: ${faces.length}. Основное лицо: [${box.width.toInt()}x${box.height.toInt()} на (${box.left.toInt()}, ${box.top.toInt()})]');
-
       // 1. Ориентиры (Landmarks)
       final leftEyeLm = face.landmarks[FaceLandmarkType.leftEye]?.position;
       final rightEyeLm = face.landmarks[FaceLandmarkType.rightEye]?.position;
@@ -152,37 +148,24 @@ class FaceDetectorService {
       final mouthLeftLm = face.landmarks[FaceLandmarkType.leftMouth]?.position;
       final mouthRightLm = face.landmarks[FaceLandmarkType.rightMouth]?.position;
 
-      // 2. Контуры (Contours)
-      final faceContour = face.contours[FaceContourType.face]?.points ?? const [];
-      final leftEyeContour = face.contours[FaceContourType.leftEye]?.points ?? const [];
-      final rightEyeContour = face.contours[FaceContourType.rightEye]?.points ?? const [];
-      final noseBridgeContour = face.contours[FaceContourType.noseBridge]?.points ?? const [];
-      final noseBottomContour = face.contours[FaceContourType.noseBottom]?.points ?? const [];
-      final upperLipTop = face.contours[FaceContourType.upperLipTop]?.points ?? const [];
-      final lowerLipBottom = face.contours[FaceContourType.lowerLipBottom]?.points ?? const [];
-      final lipsContour = [...upperLipTop, ...lowerLipBottom];
-
       // Валидация областей
-      final hasLeftEye = leftEyeLm != null || leftEyeContour.isNotEmpty;
-      final hasRightEye = rightEyeLm != null || rightEyeContour.isNotEmpty;
-      final hasNose = noseLm != null || noseBottomContour.isNotEmpty || noseBridgeContour.isNotEmpty;
-      final hasLeftCheek = leftCheekLm != null || faceContour.length > 20;
-      final hasRightCheek = rightCheekLm != null || faceContour.length > 20;
-      final hasMouth = mouthBottomLm != null || mouthLeftLm != null || mouthRightLm != null || lipsContour.isNotEmpty;
+      final hasLeftEye = leftEyeLm != null;
+      final hasRightEye = rightEyeLm != null;
+      final hasNose = noseLm != null;
+      final hasLeftCheek = leftCheekLm != null;
+      final hasRightCheek = rightCheekLm != null;
+      final hasMouth = mouthBottomLm != null || mouthLeftLm != null || mouthRightLm != null;
 
       // Определение центра рта
       final mouthPos = mouthBottomLm ??
           (mouthLeftLm != null && mouthRightLm != null
               ? Point<int>((mouthLeftLm.x + mouthRightLm.x) ~/ 2, (mouthLeftLm.y + mouthRightLm.y) ~/ 2)
-              : (lipsContour.isNotEmpty ? lipsContour.first : null));
+              : mouthLeftLm ?? mouthRightLm);
 
-      // Подробный лог анатомических ориентиров
-      AppLogger.step('FACE_ML', 'Результаты проверки анатомических областей:');
-      AppLogger.step('FACE_ML', '  • Овал лица: ${faceContour.isNotEmpty ? "НАЙДЕН (${faceContour.length} точек)" : "Рамка [${box.width.toInt()}x${box.height.toInt()}]"}');
-      AppLogger.step('FACE_ML', '  • Глаза: ${hasLeftEye && hasRightEye ? "НАЙДЕНЫ (Левый: ${leftEyeLm?.x},${leftEyeLm?.y}; Правый: ${rightEyeLm?.x},${rightEyeLm?.y})" : "НЕ НАЙДЕНЫ (Левый: $hasLeftEye, Правый: $hasRightEye)"}');
-      AppLogger.step('FACE_ML', '  • Нос: ${hasNose ? "НАЙДЕН (Основание: ${noseLm?.x},${noseLm?.y})" : "НЕ НАЙДЕН"}');
-      AppLogger.step('FACE_ML', '  • Щёки: ${hasLeftCheek && hasRightCheek ? "НАЙДЕНЫ (L: ${leftCheekLm?.x},${leftCheekLm?.y}; R: ${rightCheekLm?.x},${rightCheekLm?.y})" : "НЕ НАЙДЕНЫ"}');
-      AppLogger.step('FACE_ML', '  • Рот: ${hasMouth ? "НАЙДЕН (Координаты: ${mouthPos?.x},${mouthPos?.y})" : "НЕ НАЙДЕН"}');
+      AppLogger.step(
+        'FACE_ML',
+        'Лицо найдено [${box.width.toInt()}x${box.height.toInt()}]. Зоны: глаза ($hasLeftEye,$hasRightEye), нос ($hasNose), щёки ($hasLeftCheek,$hasRightCheek), рот ($hasMouth)',
+      );
 
       final result = DetectedFaceFeatures(
         hasFace: true,
@@ -199,18 +182,12 @@ class FaceDetectorService {
         leftCheekPos: leftCheekLm,
         rightCheekPos: rightCheekLm,
         mouthPos: mouthPos,
-        faceContour: faceContour,
-        leftEyeContour: leftEyeContour,
-        rightEyeContour: rightEyeContour,
-        noseBridgeContour: noseBridgeContour,
-        noseBottomContour: noseBottomContour,
-        lipsContour: lipsContour,
         imageWidth: inputImage.metadata?.size.width,
         imageHeight: inputImage.metadata?.size.height,
       );
 
       if (result.isValid) {
-        AppLogger.success('FACE_AUTH', 'Все анатомические области лица (глаза, нос, щеки, рот) подтверждены! Доступ разрешен.');
+        AppLogger.success('FACE_AUTH', 'Все зоны лица (глаза, нос, щеки, рот) подтверждены!');
       } else {
         AppLogger.warn('FACE_AUTH', 'Доступ отклонен: не видны области -> ${result.missingParts.join(", ")}');
       }
