@@ -13,6 +13,7 @@ import '../data/repositories/stats_repository.dart';
 import '../data/vault_service.dart';
 import '../thermal/camera_service.dart';
 import '../thermal/face_detector_service.dart';
+import '../thermal/face_thermal_mapper.dart';
 import '../thermal/recognition_service.dart';
 import '../thermal/thermal_frame.dart';
 import '../thermal/thermal_service.dart';
@@ -66,6 +67,7 @@ class VaultController extends ChangeNotifier {
   ThermalFrame? lastFrame;
   Uint8List? lastPhoto;
   RecognitionResult? lastRecognition;
+  FaceThermalAnalysis? lastFaceAnalysis;
 
   bool get isUnlocked => state == AppLockState.unlocked;
   bool get cameraAvailable => camera.hasCameras;
@@ -89,7 +91,12 @@ class VaultController extends ChangeNotifier {
 
   // --- Вход по распознаванию лица (вместо пароля) ---
 
-  Future<bool> unlockWithFace(DetectedFaceFeatures features, {Uint8List? photoBytes}) async {
+  Future<bool> unlockWithFace(
+    DetectedFaceFeatures features, {
+    Uint8List? photoBytes,
+    ThermalFrame? thermalFrame,
+    FaceThermalAnalysis? faceAnalysis,
+  }) async {
     if (!features.isValid) {
       AppLogger.warn('AUTH', 'Вход отклонён: отсутствуют обязательные зоны (${features.missingParts.join(", ")})');
       notifyListeners();
@@ -108,14 +115,22 @@ class VaultController extends ChangeNotifier {
       state = AppLockState.unlocked;
       sessionStarted = DateTime.now();
       lastPhoto = photoBytes;
+      if (thermalFrame != null) {
+        lastFrame = thermalFrame;
+      }
+      lastFaceAnalysis = faceAnalysis;
+
+      final tempDesc = faceAnalysis != null
+          ? 'T_лица: ${faceAnalysis.faceAvgTemp.toStringAsFixed(1)}°C, зоны OK'
+          : 'глаза, нос, щеки, рот подтверждены';
       await stats.addLogin(LoginEvent(
         timestamp: DateTime.now(),
         method: AuthMethod.thermal,
         success: true,
         latencyMs: 35,
-        reason: 'вход по детекции лица (глаза, нос, щеки, рот подтверждены)',
+        reason: 'вход по лицу ($tempDesc)',
       ));
-      AppLogger.success('AUTH', 'Вход разрешён! Хранилище разблокировано по лицу.');
+      AppLogger.success('AUTH', 'Вход разрешён! Хранилище разблокировано ($tempDesc).');
       notifyListeners();
       return true;
     } else {
@@ -280,6 +295,7 @@ class VaultController extends ChangeNotifier {
     bio.clearMemory();
     lastFrame = null;
     lastPhoto = null;
+    lastFaceAnalysis = null;
     lastRecognition = null;
     sessionStarted = null;
     state = AppLockState.locked;

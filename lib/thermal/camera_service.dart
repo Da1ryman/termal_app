@@ -41,17 +41,18 @@ class CameraService {
     return _cameras.isNotEmpty;
   }
 
-  /// Запуск видоискателя камеры (по умолчанию фронтальная для распознавания лица).
-  Future<bool> start({bool front = true}) async {
+  /// Запуск видоискателя камеры (используется только тыловая камера, совмещенная с FLIR).
+  Future<bool> start({bool front = false}) async {
     if (!await probe()) {
       AppLogger.warn('CAMERA', 'Камеры недоступны, запуск отменен');
       return false;
     }
 
-    _currentDirection = front ? CameraLensDirection.front : CameraLensDirection.back;
+    // Всегда используем только тыловую камеру со стороны тепловизора
+    _currentDirection = CameraLensDirection.back;
 
     final description = _cameras.firstWhere(
-      (c) => c.lensDirection == _currentDirection,
+      (c) => c.lensDirection == CameraLensDirection.back,
       orElse: () => _cameras.first,
     );
 
@@ -90,10 +91,9 @@ class CameraService {
     }
   }
 
-  /// Переключение между фронтальной и тыловой камерой
+  /// Переключение камер отключено: используется исключительно тыловая камера
   Future<bool> switchCamera() async {
-    final nextFront = _currentDirection != CameraLensDirection.front;
-    return start(front: nextFront);
+    return start(front: false);
   }
 
   /// Захват снимка с камеры для анализа лица

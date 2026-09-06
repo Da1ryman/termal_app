@@ -19,16 +19,26 @@ class FaceLandmarksPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (!features.hasFace) return;
 
-    // Коэффициенты масштабирования координат изображения под размеры Canvas
-    final srcW = previewSize?.width ?? features.imageWidth ?? size.width;
-    final srcH = previewSize?.height ?? features.imageHeight ?? size.height;
+    // Вычисляем размеры исходного изображения с учетом портретной ориентации
+    double rawW = features.imageWidth ?? previewSize?.width ?? size.width;
+    double rawH = features.imageHeight ?? previewSize?.height ?? size.height;
 
-    final scaleX = size.width / srcW;
-    final scaleY = size.height / srcH;
+    // Если previewSize передан в альбомной ориентации камеры (width > height), а экран в портретной (height > width)
+    if (features.imageWidth == null && previewSize != null) {
+      if (size.height > size.width && previewSize!.width > previewSize!.height) {
+        rawW = previewSize!.height;
+        rawH = previewSize!.width;
+      }
+    }
+
+    // Точное масштабирование BoxFit.cover (как у фонового Image.memory)
+    final scale = max(size.width / rawW, size.height / rawH);
+    final offsetX = (size.width - rawW * scale) / 2.0;
+    final offsetY = (size.height - rawH * scale) / 2.0;
 
     Offset transformPoint(num x, num y) {
-      double px = x.toDouble() * scaleX;
-      final py = y.toDouble() * scaleY;
+      double px = offsetX + x.toDouble() * scale;
+      final py = offsetY + y.toDouble() * scale;
       if (isFrontCamera) {
         // Зеркальное отображение для фронтальной камеры, чтобы совпадало с зеркальным превью
         px = size.width - px;

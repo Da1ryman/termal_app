@@ -4,21 +4,24 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
+import '../../thermal/face_detector_service.dart';
+import '../../thermal/face_thermal_mapper.dart';
 import '../../thermal/thermal_frame.dart';
+import 'face_thermal_overlay.dart';
 import 'thermal_view.dart';
 
 /// Совмещённый кадр: снизу — видимый диапазон (живой видоискатель или
 /// сделанный снимок), сверху — термограмма с регулируемой прозрачностью.
-///
-/// Поля зрения объективов не совпадают (у Lepton 3.5 оно уже), поэтому
-/// тепловой слой масштабируется коэффициентом [zoom] — его пользователь
-/// подбирает один раз под своё устройство.
+/// Поддерживает автоматическое проецирование на контуры лица (Face Mask).
 class FusionView extends StatelessWidget {
   const FusionView({
     super.key,
     this.frame,
     this.photo,
     this.preview,
+    this.faceFeatures,
+    this.faceAnalysis,
+    this.maskToFace = false,
     this.opacity = 0.65,
     this.zoom = 1.0,
     this.paletteIndex = 0,
@@ -35,6 +38,11 @@ class FusionView extends StatelessWidget {
 
   /// Живой видоискатель камеры (когда снимок ещё не сделан).
   final CameraController? preview;
+
+  /// Данные детекции лица для контурного наложения
+  final DetectedFaceFeatures? faceFeatures;
+  final FaceThermalAnalysis? faceAnalysis;
+  final bool maskToFace;
 
   final double opacity;
   final double zoom;
@@ -62,23 +70,36 @@ class FusionView extends StatelessWidget {
           children: [
             _visibleLayer(),
             if (thermal != null)
-              Opacity(
-                // Без снимка видимого диапазона тепловой слой показывается
-                // полностью — прозрачность имеет смысл только при совмещении.
-                opacity: _hasVisible ? opacity.clamp(0.0, 1.0) : 1.0,
-                child: Transform.scale(
-                  scale: zoom,
-                  child: ThermalView(
-                    frame: thermal,
+              if (maskToFace && faceFeatures != null && faceFeatures!.hasFace)
+                Positioned.fill(
+                  child: FaceThermalOverlayView(
+                    features: faceFeatures!,
+                    thermalFrame: thermal,
+                    analysis: faceAnalysis,
+                    opacity: _hasVisible ? opacity.clamp(0.0, 1.0) : 1.0,
                     paletteIndex: paletteIndex,
-                    smoothing: smoothing,
-                    showGrid: showGrid,
-                    showMarkers: showMarkers,
-                    interactive: interactive,
-                    borderRadius: 0,
+                    maskMode: ThermalFaceMaskMode.faceMask,
+                    isFrontCamera: preview?.description.lensDirection == CameraLensDirection.front,
+                  ),
+                )
+              else
+                Opacity(
+                  // Без снимка видимого диапазона тепловой слой показывается
+                  // полностью — прозрачность имеет смысл только при совмещении.
+                  opacity: _hasVisible ? opacity.clamp(0.0, 1.0) : 1.0,
+                  child: Transform.scale(
+                    scale: zoom,
+                    child: ThermalView(
+                      frame: thermal,
+                      paletteIndex: paletteIndex,
+                      smoothing: smoothing,
+                      showGrid: showGrid,
+                      showMarkers: showMarkers,
+                      interactive: interactive,
+                      borderRadius: 0,
+                    ),
                   ),
                 ),
-              ),
           ],
         ),
       ),
@@ -124,6 +145,9 @@ class FusionControls extends StatelessWidget {
     required this.zoom,
     required this.onOpacity,
     required this.onZoom,
+    this.hasFace = false,
+    this.maskToFace = false,
+    this.onToggleMask,
     this.onCommit,
   });
 
@@ -131,12 +155,46 @@ class FusionControls extends StatelessWidget {
   final double zoom;
   final ValueChanged<double> onOpacity;
   final ValueChanged<double> onZoom;
+  final bool hasFace;
+  final bool maskToFace;
+  final ValueChanged<bool>? onToggleMask;
   final VoidCallback? onCommit;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
+        if (hasFace) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceHi.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.stroke),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.face_retouching_natural, size: 18, color: AppColors.mint),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Маска по контуру лица',
+                    style: TextStyle(fontSize: 12.5, color: AppColors.text),
+                  ),
+                ),
+                Switch.adaptive(
+                  value: maskToFace,
+                  activeColor: AppColors.mint,
+                  onChanged: (val) {
+                    onToggleMask?.call(val);
+                    onCommit?.call();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
         _row(
           icon: Icons.opacity,
           label: 'Тепло',

@@ -38,23 +38,37 @@ class ThermalService {
     final rnd = Random(identitySeed);
     final noise = Random();
 
-    final ambient = 21.0 + rnd.nextDouble() * 2 + noise.nextDouble() * 0.4 * jitter;
-    final skin = 33.5 + rnd.nextDouble() * 2.0 + (noise.nextDouble() - 0.5) * jitter;
+    final ambient = 21.5 + (rnd.nextDouble() - 0.5) * 0.8 + (noise.nextDouble() - 0.5) * 0.2 * jitter;
+    // Базовая температура лица у контура: ~32.0°C – 33.0°C
+    final skin = 33.3 + (rnd.nextDouble() - 0.5) * 0.4 + (noise.nextDouble() - 0.5) * 0.2 * jitter;
 
-    final cx = demoWidth * (0.5 + (rnd.nextDouble() - 0.5) * 0.08) +
-        (noise.nextDouble() - 0.5) * 3 * jitter;
-    final cy = demoHeight * (0.44 + (rnd.nextDouble() - 0.5) * 0.08) +
-        (noise.nextDouble() - 0.5) * 3 * jitter;
-    final rx = demoWidth * (0.17 + rnd.nextDouble() * 0.05);
-    final ry = demoHeight * (0.24 + rnd.nextDouble() * 0.06);
+    final cx = demoWidth * (0.5 + (rnd.nextDouble() - 0.5) * 0.05) +
+        (noise.nextDouble() - 0.5) * 2 * jitter;
+    final cy = demoHeight * (0.44 + (rnd.nextDouble() - 0.5) * 0.05) +
+        (noise.nextDouble() - 0.5) * 2 * jitter;
+    final rx = demoWidth * (0.17 + rnd.nextDouble() * 0.04);
+    final ry = demoHeight * (0.24 + rnd.nextDouble() * 0.05);
 
-    // Индивидуальные тёплые зоны: внутренние уголки глаз, нос, щёки.
+    // Анатомически выверенные зоны:
+    // 1. Глаза (35.5 - 37.0°C)
+    // 2. Нос (28.0 - 32.0°C)
+    // 3. Рот и губы (34.5 - 35.5°C)
+    // 4. Щёки (32.5 - 34.0°C)
+    // 5. Лоб (34.5 - 36.5°C)
     final spots = <List<double>>[
-      [cx - rx * 0.45, cy - ry * 0.25, rx * 0.22, 2.2 + rnd.nextDouble()],
-      [cx + rx * 0.45, cy - ry * 0.25, rx * 0.22, 2.2 + rnd.nextDouble()],
-      [cx, cy + ry * 0.15, rx * 0.20, -1.4 - rnd.nextDouble()],
-      [cx - rx * 0.55, cy + ry * 0.35, rx * 0.30, 0.8 + rnd.nextDouble() * 0.8],
-      [cx + rx * 0.55, cy + ry * 0.35, rx * 0.30, 0.8 + rnd.nextDouble() * 0.8],
+      // Глаз L: +3.1°C -> ~36.4°C
+      [cx - rx * 0.45, cy - ry * 0.25, rx * 0.20, 3.1 + (rnd.nextDouble() - 0.5) * 0.3],
+      // Глаз R: +3.1°C -> ~36.4°C
+      [cx + rx * 0.45, cy - ry * 0.25, rx * 0.20, 3.1 + (rnd.nextDouble() - 0.5) * 0.3],
+      // Нос (кончик): -3.2°C -> ~30.1°C (прохладный хрящ)
+      [cx, cy + ry * 0.15, rx * 0.20, -3.2 + (rnd.nextDouble() - 0.5) * 0.4],
+      // Рот и губы: +1.6°C -> ~34.9°C
+      [cx, cy + ry * 0.54, rx * 0.22, 1.6 + (rnd.nextDouble() - 0.5) * 0.3],
+      // Щёки L & R: ~33.1°C
+      [cx - rx * 0.52, cy + ry * 0.32, rx * 0.26, -0.2 + (rnd.nextDouble() - 0.5) * 0.3],
+      [cx + rx * 0.52, cy + ry * 0.32, rx * 0.26, -0.2 + (rnd.nextDouble() - 0.5) * 0.3],
+      // Лоб: +2.1°C -> ~35.4°C
+      [cx, cy - ry * 0.55, rx * 0.32, 2.1 + (rnd.nextDouble() - 0.5) * 0.4],
     ];
 
     final data = Float32List(demoWidth * demoHeight);

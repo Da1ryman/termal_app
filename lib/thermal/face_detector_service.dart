@@ -106,10 +106,25 @@ class FaceDetectorService {
   }
 
   /// Анализ фото из файла с проверкой всех ключевых областей
-  Future<DetectedFaceFeatures> analyzeImageFile(String filePath) async {
+  Future<DetectedFaceFeatures> analyzeImageFile(
+    String filePath, {
+    double? imageWidth,
+    double? imageHeight,
+  }) async {
     if (!isSupported) {
       AppLogger.warn('FACE_ML', 'Платформа не поддерживает нативный ML Kit (демо-режим входа)');
       return _generateDemoFace();
+    }
+
+    double? w = imageWidth;
+    double? h = imageHeight;
+    if (w == null || h == null) {
+      try {
+        final bytes = await File(filePath).readAsBytes();
+        final decoded = await decodeImageFromList(bytes);
+        w = decoded.width.toDouble();
+        h = decoded.height.toDouble();
+      } catch (_) {}
     }
 
     try {
@@ -182,8 +197,8 @@ class FaceDetectorService {
         leftCheekPos: leftCheekLm,
         rightCheekPos: rightCheekLm,
         mouthPos: mouthPos,
-        imageWidth: inputImage.metadata?.size.width,
-        imageHeight: inputImage.metadata?.size.height,
+        imageWidth: w ?? inputImage.metadata?.size.width,
+        imageHeight: h ?? inputImage.metadata?.size.height,
       );
 
       if (result.isValid) {
@@ -226,6 +241,8 @@ class FaceDetectorService {
       leftCheekPos: Point(200, 430),
       rightCheekPos: Point(400, 430),
       mouthPos: Point(300, 490),
+      imageWidth: 600,
+      imageHeight: 800,
     );
   }
 
