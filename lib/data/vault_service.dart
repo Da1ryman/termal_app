@@ -194,7 +194,6 @@ class VaultService {
     if (await f.exists()) {
       try {
         final content = await f.readAsString();
-        AppLogger.step('VAULT', 'Прочитан JSON контейнер: $name');
         return jsonDecode(content);
       } catch (e) {
         AppLogger.err('VAULT', 'Ошибка парсинга JSON: $name', e);
@@ -224,7 +223,6 @@ class VaultService {
     final jsonStr = jsonEncode(value);
     final f = File(_entryPath(name));
     await f.writeAsString(jsonStr, flush: true);
-    AppLogger.step('VAULT', 'Сохранён JSON контейнер: $name');
   }
 
   /// Чтение тела сохранённого файла
@@ -232,7 +230,6 @@ class VaultService {
     if (!_isUnlocked) return null;
     final f = File(blobPath(id));
     if (!await f.exists()) return null;
-    AppLogger.step('VAULT', 'Чтение блоба: $id');
     return await f.readAsBytes();
   }
 
@@ -241,7 +238,6 @@ class VaultService {
     if (!_isUnlocked) throw StateError('Хранилище заблокировано');
     final f = File(blobPath(id));
     await f.writeAsBytes(bytes, flush: true);
-    AppLogger.step('VAULT', 'Записан блоб: $id (${bytes.length} байт)');
     return bytes.length;
   }
 
@@ -249,7 +245,6 @@ class VaultService {
     final f = File(blobPath(id));
     if (await f.exists()) {
       await f.delete();
-      AppLogger.step('VAULT', 'Удалён блоб: $id');
     }
   }
 

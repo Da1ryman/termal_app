@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/vault_controller.dart';
-import '../../core/app_logger.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/models/note.dart';
@@ -32,7 +31,6 @@ class _NotesPageState extends State<NotesPage> {
 
   Future<void> _open(Note? note) async {
     final controller = context.read<VaultController>();
-    AppLogger.step('NOTES', note == null ? 'Создание новой заметки' : 'Открытие заметки: ${note.title}');
     final target = note ?? await controller.notes.create();
     if (note == null) {
       await controller.stats.bump((c) => c.notesCreated++);

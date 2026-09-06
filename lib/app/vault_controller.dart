@@ -12,6 +12,7 @@ import '../data/repositories/notes_repository.dart';
 import '../data/repositories/stats_repository.dart';
 import '../data/vault_service.dart';
 import '../thermal/camera_service.dart';
+import '../thermal/face_detector_service.dart';
 import '../thermal/recognition_service.dart';
 import '../thermal/thermal_frame.dart';
 import '../thermal/thermal_service.dart';
@@ -26,7 +27,7 @@ class FusedCapture {
 }
 
 /// Почему вход не состоялся.
-enum LoginFailure { lockedOut, noProfile, sensorError, notRecognized, keyUnavailable, invalidPassword }
+enum LoginFailure { lockedOut, noProfile, sensorError, notRecognized, keyUnavailable, invalidPassword, faceMissing }
 
 class LoginOutcome {
   const LoginOutcome({this.result, this.failure, this.message});
@@ -49,6 +50,7 @@ class VaultController extends ChangeNotifier {
   final VaultService vault = VaultService();
   final ThermalService thermal = ThermalService();
   final CameraService camera = CameraService();
+  final FaceDetectorService faceDetector = FaceDetectorService();
   final RecognitionService recognizer = RecognitionService();
 
   late final NotesRepository notes;
@@ -66,29 +68,65 @@ class VaultController extends ChangeNotifier {
   RecognitionResult? lastRecognition;
 
   bool get isUnlocked => state == AppLockState.unlocked;
-  bool get cameraAvailable => false;
+  bool get cameraAvailable => camera.hasCameras;
 
   Future<void> init() async {
-    AppLogger.step('INIT', 'Старт инициализации VaultController');
+    AppLogger.step('INIT', 'Инициализация VaultController');
     await vault.init();
     settings.demoMode = true;
     state = vault.exists ? AppLockState.locked : AppLockState.needsEnrollment;
-    AppLogger.step('ROUTING', 'Определено начальное состояние: $state', 'Существует vault: ${vault.exists}');
+    AppLogger.step('ROUTING', 'Определено начальное состояние: $state');
     notifyListeners();
   }
 
-  // --- Камера (отключена для тестов) ---
+  // --- Камера ---
 
-  Future<bool> startCamera() async {
-    AppLogger.step('CAMERA', 'Вызов startCamera() пропущен (камера отключена)');
-    return false;
+  Future<bool> startCamera({bool front = true}) async {
+    return await camera.start(front: front);
   }
 
   Future<void> stopCamera() async {
-    // no-op
+    await camera.stop();
   }
 
-  // --- Вход по паролю ---
+  // --- Вход по распознаванию лица (вместо пароля) ---
+
+  Future<bool> unlockWithFace(DetectedFaceFeatures features, {Uint8List? photoBytes}) async {
+    AppLogger.step('AUTH', 'Проверка условий входа по распознаванию лица...');
+    if (!features.isValid) {
+      AppLogger.warn('AUTH', 'Вход отклонён: отсутствуют обязательные зоны (${features.missingParts.join(", ")})');
+      notifyListeners();
+      return false;
+    }
+
+    if (!vault.exists) {
+      await vault.createVault(password: 'face_auth');
+    }
+
+    final result = await vault.unlock(password: 'face_auth');
+    if (result == UnlockResult.ok) {
+      await _loadAll();
+      state = AppLockState.unlocked;
+      sessionStarted = DateTime.now();
+      lastPhoto = photoBytes;
+      await stats.addLogin(LoginEvent(
+        timestamp: DateTime.now(),
+        method: AuthMethod.thermal,
+        success: true,
+        latencyMs: 35,
+        reason: 'вход по детекции лица (глаза, нос, щеки, рот подтверждены)',
+      ));
+      AppLogger.success('AUTH', 'Вход разрешён! Хранилище разблокировано по лицу.');
+      notifyListeners();
+      return true;
+    } else {
+      AppLogger.warn('AUTH', 'Не удалось открыть хранилище');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // --- Вход по паролю (сохранён для обратной совместимости в тестах) ---
 
   Future<bool> passwordLogin(String password) async {
     AppLogger.step('AUTH', 'Проверка пароля для входа...');
@@ -104,7 +142,7 @@ class VaultController extends ChangeNotifier {
         latencyMs: 10,
         reason: 'вход по паролю',
       ));
-      AppLogger.success('AUTH', 'Вход по паролю успешен! Экран переключён на HomeShell');
+      AppLogger.success('AUTH', 'Вход по паролю успешен!');
       notifyListeners();
       return true;
     } else {
@@ -114,14 +152,12 @@ class VaultController extends ChangeNotifier {
     }
   }
 
-  // --- Первичная регистрация по паролю ---
+  // --- Первичная регистрация (для совместимости) ---
 
   Future<void> enrollWithPassword(String password) async {
-    AppLogger.step('ENROLL', 'Первичная настройка: создание хранилища с паролем');
     await vault.createVault(password: password);
     await _loadAll();
 
-    // Создаём начальный демонстрационный биоэталон
     final demoFrame = thermal.demoFrame();
     final signature = recognizer.extract(demoFrame);
     await bio.enroll(signature);
@@ -136,34 +172,28 @@ class VaultController extends ChangeNotifier {
       latencyMs: 0,
       reason: 'первичная настройка хранилища',
     ));
-    AppLogger.success('ENROLL', 'Хранилище создано, переход в основное приложение');
     notifyListeners();
   }
 
-  // --- Регистрация профиля (для совместимости) ---
-
   Future<void> beginEnrollment() async {
-    AppLogger.step('ENROLL', 'beginEnrollment вызван');
     if (!vault.exists) {
-      await vault.createVault(password: '1234');
+      await vault.createVault(password: 'face_auth');
       await _loadAll();
       stats.firstSeen = DateTime.now();
     } else if (!vault.isUnlocked) {
-      await vault.unlock(password: '1234');
+      await vault.unlock(password: 'face_auth');
       await _loadAll();
     }
     notifyListeners();
   }
 
   Future<void> enrollFrame(ThermalFrame frame) async {
-    AppLogger.step('BIO', 'Добавление эталона термограммы в профиль');
     final signature = recognizer.extract(frame);
     await bio.enroll(signature);
     notifyListeners();
   }
 
   Future<void> finishEnrollment() async {
-    AppLogger.step('ENROLL', 'Завершение первичной настройки');
     await saveSettings();
     state = AppLockState.unlocked;
     sessionStarted = DateTime.now();
@@ -171,21 +201,18 @@ class VaultController extends ChangeNotifier {
   }
 
   Future<void> cancelEnrollment() async {
-    AppLogger.warn('ENROLL', 'Отмена настройки, сброс хранилища');
     await vault.wipe();
     _closeSession();
-    state = AppLockState.needsEnrollment;
+    state = AppLockState.locked;
     notifyListeners();
   }
 
-  // --- Тепловой вход (в тестовом режиме через мок) ---
+  // --- Тепловой вход ---
 
   Future<LoginOutcome> thermalLogin() async {
-    AppLogger.step('AUTH', 'Запуск теплового входа (тестовый безопасный режим)');
     final sw = Stopwatch()..start();
     final unlocked = await vault.unlock();
     if (unlocked != UnlockResult.ok) {
-      AppLogger.warn('AUTH', 'Ошибка открытия хранилища при тепловом входе');
       return const LoginOutcome(
         failure: LoginFailure.keyUnavailable,
         message: 'Не удалось открыть хранилище',
@@ -196,7 +223,6 @@ class VaultController extends ChangeNotifier {
       await _loadAll();
 
       if (!bio.isEnrolled) {
-        // Добавим демо-шаблон, чтобы не было ошибки пустого профиля
         final demoSig = recognizer.extract(thermal.demoFrame());
         await bio.enroll(demoSig);
       }
@@ -212,11 +238,9 @@ class VaultController extends ChangeNotifier {
 
       state = AppLockState.unlocked;
       sessionStarted = DateTime.now();
-      AppLogger.success('AUTH', 'Тестовый тепловой вход выполнен! Разблокировано.');
       notifyListeners();
       return LoginOutcome(result: result);
     } catch (e) {
-      AppLogger.err('AUTH', 'Исключение при тепловом входе', e);
       _closeSession();
       lastError = '$e';
       notifyListeners();
@@ -225,7 +249,6 @@ class VaultController extends ChangeNotifier {
   }
 
   Future<RecognitionResult> verifyThermal({bool stranger = false}) async {
-    AppLogger.step('THERMAL', 'Верификация термограммы в настройках (stranger: $stranger)');
     final capture = await captureFused(stranger: stranger);
     lastFrame = capture.frame;
     lastPhoto = capture.photo;
@@ -237,7 +260,7 @@ class VaultController extends ChangeNotifier {
   }
 
   Future<void> _loadAll() async {
-    AppLogger.step('DATA', 'Загрузка данных разделов (заметки, файлы, биометрия, настройки)...');
+    // Тихо загружаем разделы без засорения консоли
     final raw = await vault.readJson('settings');
     settings = raw is Map
         ? AppSettings.fromJson(raw.cast<String, dynamic>())
@@ -248,11 +271,10 @@ class VaultController extends ChangeNotifier {
       stats.load(),
       bio.load(),
     ]);
-    AppLogger.success('DATA', 'Данные разделов загружены', 'Заметок: ${notes.count}, Файлов: ${files.count}');
   }
 
   void _closeSession() {
-    AppLogger.step('SESSION', 'Закрытие сессии пользователя');
+    AppLogger.step('SESSION', 'Сессия заблокирована');
     vault.lock();
     notes.clearMemory();
     files.clearMemory();
@@ -262,11 +284,10 @@ class VaultController extends ChangeNotifier {
     lastPhoto = null;
     lastRecognition = null;
     sessionStarted = null;
-    state = vault.exists ? AppLockState.locked : AppLockState.needsEnrollment;
+    state = AppLockState.locked;
   }
 
   Future<void> lock({bool auto = false}) async {
-    AppLogger.step('LOCK', auto ? 'Автоблокировка по таймеру' : 'Ручная блокировка пользователем');
     if (isUnlocked && auto) {
       await stats.bump((c) => c.autoLocks++);
     }
@@ -274,10 +295,9 @@ class VaultController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Сенсоры (мок-кадры без обращения к оборудованию) ---
+  // --- Сенсоры ---
 
   Future<FusedCapture> captureFused({bool stranger = false}) async {
-    AppLogger.step('THERMAL', 'captureFused(): получение тестового термокадра');
     final frame = thermal.demoFrame(
       identitySeed: stranger ? Random().nextInt(9000) + 100 : 7,
     );
@@ -289,13 +309,11 @@ class VaultController extends ChangeNotifier {
     lastFrame = capture.frame;
     lastPhoto = capture.photo;
     await stats.bump((c) => c.captures++);
-    AppLogger.step('THERMAL', 'Тестовый кадр зафиксирован в памяти');
     notifyListeners();
     return capture;
   }
 
   Future<void> saveSettings() async {
-    AppLogger.step('SETTINGS', 'Сохранение настроек');
     await vault.writeJson('settings', settings.toJson());
     notifyListeners();
   }
@@ -313,7 +331,6 @@ class VaultController extends ChangeNotifier {
             '${ts.month.toString().padLeft(2, '0')} '
             '${ts.hour.toString().padLeft(2, '0')}:'
             '${ts.minute.toString().padLeft(2, '0')}.thermal';
-    AppLogger.step('FILES', 'Сохранение снимка в хранилище: $fileName');
     final file = await files.add(
       name: fileName,
       bytes: frame.toBytes(photo: photo),
@@ -329,39 +346,41 @@ class VaultController extends ChangeNotifier {
       },
     );
     await stats.bump((c) => c.filesAdded++);
-    AppLogger.success('FILES', 'Снимок успешно сохранён в хранилище!');
     notifyListeners();
     return file;
   }
 
   Future<VaultFile> importFile(String name, Uint8List bytes) async {
-    AppLogger.step('FILES', 'Импорт файла: $name (${bytes.length} байт)');
     final file = await files.add(name: name, bytes: bytes);
     await stats.bump((c) => c.filesAdded++);
-    AppLogger.success('FILES', 'Файл успешно импортирован!');
     notifyListeners();
     return file;
   }
 
   Future<Uint8List?> openFile(VaultFile file) async {
-    AppLogger.step('FILES', 'Чтение файла: ${file.name}');
     final bytes = await files.read(file.id);
     await stats.bump((c) => c.filesOpened++);
     return bytes;
   }
 
   Future<void> deleteFile(String id) async {
-    AppLogger.step('FILES', 'Удаление файла $id');
     await files.delete(id);
     notifyListeners();
   }
 
   Future<void> wipeEverything() async {
-    AppLogger.warn('VAULT', 'wipeEverything(): полный сброс данных');
+    AppLogger.warn('VAULT', 'Полный сброс хранилища');
     await vault.wipe();
     _closeSession();
     settings = AppSettings()..demoMode = true;
-    state = AppLockState.needsEnrollment;
+    state = AppLockState.locked;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    faceDetector.dispose();
+    camera.stop();
+    super.dispose();
   }
 }

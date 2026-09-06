@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/vault_controller.dart';
-import '../../core/app_logger.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/models/vault_file.dart';
@@ -58,11 +57,9 @@ class _FilesPageState extends State<FilesPage> {
     final controller = context.read<VaultController>();
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _importing = true);
-    AppLogger.step('FILES', 'Открытие диалога выбора файлов для импорта');
     try {
       final res = await FilePicker.pickFiles(allowMultiple: true, withData: true);
       if (res == null || res.files.isEmpty) {
-        AppLogger.step('FILES', 'Импорт отменён пользователем');
         setState(() => _importing = false);
         return;
       }
@@ -76,7 +73,6 @@ class _FilesPageState extends State<FilesPage> {
         added++;
         totalBytes += bytes.length;
       }
-      AppLogger.success('FILES', 'Импортировано $added файлов (${Fmt.bytes(totalBytes)})');
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -88,7 +84,6 @@ class _FilesPageState extends State<FilesPage> {
         ),
       );
     } catch (e) {
-      AppLogger.err('FILES', 'Ошибка при импорте файлов', e);
       messenger.showSnackBar(SnackBar(content: Text('Ошибка импорта: $e')));
     } finally {
       if (mounted) setState(() => _importing = false);

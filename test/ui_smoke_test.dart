@@ -90,15 +90,15 @@ void main() {
     expect(find.byType(TextField), findsWidgets);
   });
 
-  testWidgets('экран входа предлагает вход по паролю', (tester) async {
+  testWidgets('экран входа предлагает вход по лицу', (tester) async {
     final c = await prepare(tester, createVault: true);
     c.vault.lock();
     c.state = AppLockState.locked;
 
     await pump(tester, const LockPage(), c);
 
-    expect(find.text('Войти в хранилище'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Сделать снимок и войти'), findsOneWidget);
+    expect(find.text('Демо-вход по эталонному лицу'), findsOneWidget);
   });
 
   testWidgets('разделы приложения открываются на пустом хранилище',

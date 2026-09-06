@@ -62,7 +62,6 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    AppLogger.step('GATE', 'Инициализация навигационного шлюза _Gate');
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -74,17 +73,14 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    AppLogger.step('LIFECYCLE', 'Смена состояния приложения: $state');
     final controller = context.read<VaultController>();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _backgroundedAt = DateTime.now();
-      AppLogger.step('LIFECYCLE', 'Приложение свёрнуто, фиксация времени ухода');
     } else if (state == AppLifecycleState.resumed) {
       final since = _backgroundedAt;
       _backgroundedAt = null;
       if (since == null || !controller.isUnlocked) return;
       final away = DateTime.now().difference(since).inSeconds;
-      AppLogger.step('LIFECYCLE', 'Приложение развёрнуто (прошло $away сек, лимит ${controller.settings.autoLockSeconds} сек)');
       if (away >= controller.settings.autoLockSeconds) {
         controller.lock(auto: true);
       }
@@ -94,7 +90,6 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final state = context.select<VaultController, AppLockState>((c) => c.state);
-    AppLogger.step('GATE', 'Переключение экрана на состояние: $state');
 
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 320),
