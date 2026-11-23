@@ -1,11 +1,10 @@
 import 'dart:math';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/thermal_palette.dart';
-import 'face_detector_service.dart';
+import 'face_features.dart';
 import 'thermal_frame.dart';
 
 /// Нормативные физиологические диапазоны температур зон лица человека.
@@ -345,16 +344,12 @@ class FaceThermalMapper {
     ThermalFrame frame, {
     int paletteIndex = 0,
   }) async {
-    final palette = ThermalPalette.byIndex(paletteIndex);
-    final lut = palette.lut();
-    final pixels = Uint32List(frame.width * frame.height);
-    final minT = frame.minTemp;
-    final span = frame.span;
-
-    for (var i = 0; i < pixels.length && i < frame.data.length; i++) {
-      final norm = ((frame.data[i] - minT) / span).clamp(0.0, 1.0);
-      pixels[i] = lut[(norm * 255).round()];
-    }
+    final pixels = ThermalPalette.byIndex(paletteIndex).colorize(
+      frame.data,
+      frame.width * frame.height,
+      frame.minTemp,
+      frame.span,
+    );
 
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(

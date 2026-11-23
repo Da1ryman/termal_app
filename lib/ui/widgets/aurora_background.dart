@@ -44,33 +44,35 @@ class _AuroraBackgroundState extends State<AuroraBackground>
 
   @override
   Widget build(BuildContext context) {
+    // Фон перерисовывается каждый кадр анимации. Отдельные слои не дают
+    // этой перерисовке задеть содержимое экрана, а painter слушает
+    // анимацию сам — без перестройки виджетов на каждом тике.
+    final c = _c;
     return Stack(
       children: [
         Positioned.fill(
-          child: widget.animated && _c != null
-              ? AnimatedBuilder(
-                  animation: _c!,
-                  builder: (context, _) => CustomPaint(
-                    painter: _AuroraPainter(_c!.value, widget.intensity),
-                  ),
-                )
-              : CustomPaint(
-                  painter: _AuroraPainter(0.2, widget.intensity),
-                ),
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: widget.animated && c != null
+                  ? _AuroraPainter(c, widget.intensity)
+                  : _AuroraPainter(const AlwaysStoppedAnimation(0.2), widget.intensity),
+            ),
+          ),
         ),
-        Positioned.fill(child: widget.child),
+        Positioned.fill(child: RepaintBoundary(child: widget.child)),
       ],
     );
   }
 }
 
 class _AuroraPainter extends CustomPainter {
-  _AuroraPainter(this.t, this.intensity);
-  final double t;
+  _AuroraPainter(this.animation, this.intensity) : super(repaint: animation);
+  final Animation<double> animation;
   final double intensity;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final t = animation.value;
     canvas.drawRect(Offset.zero & size, Paint()..color = AppColors.bg);
 
     void blob(double phase, Color color, double radius, double alpha) {
@@ -95,5 +97,6 @@ class _AuroraPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _AuroraPainter old) => old.t != t;
+  bool shouldRepaint(covariant _AuroraPainter old) =>
+      old.animation != animation || old.intensity != intensity;
 }

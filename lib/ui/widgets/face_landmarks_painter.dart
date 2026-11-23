@@ -1,7 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
-import '../../thermal/face_detector_service.dart';
+import '../../thermal/face_features.dart';
 
 /// Визуализация обнаруженного лица и анатомических областей (глаза, нос, щеки, рот)
 class FaceLandmarksPainter extends CustomPainter {

@@ -1,4 +1,5 @@
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 
 import 'package:uuid/uuid.dart';
 
@@ -17,11 +18,12 @@ class FilesRepository {
 
   final List<VaultFile> _files = [];
 
-  List<VaultFile> get files {
-    final sorted = [..._files];
-    sorted.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return sorted;
-  }
+  /// Отсортированная копия — до следующего изменения списка.
+  List<VaultFile>? _sorted;
+
+  List<VaultFile> get files => _sorted ??= List.unmodifiable(
+        [..._files]..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
 
   int get count => _files.length;
 
@@ -37,6 +39,7 @@ class FilesRepository {
 
   Future<void> load() async {
     _files.clear();
+    _sorted = null;
     final raw = await _vault.readJson(_entry);
     if (raw is List) {
       for (final item in raw) {
@@ -49,8 +52,10 @@ class FilesRepository {
     }
   }
 
-  Future<void> _persist() =>
-      _vault.writeJson(_entry, _files.map((f) => f.toJson()).toList());
+  Future<void> _persist() {
+    _sorted = null;
+    return _vault.writeJson(_entry, _files.map((f) => f.toJson()).toList());
+  }
 
   Future<VaultFile> add({
     required String name,
@@ -62,6 +67,8 @@ class FilesRepository {
     final id = _uuid.v4();
     final ext = extensionOverride ??
         (name.contains('.') ? name.split('.').last.toLowerCase() : '');
+    // Хеш большого файла считается в фоне, параллельно с записью на диск.
+    final hash = compute(CryptoService.sha256Base64, bytes);
     await _vault.writeBlob(id, bytes);
 
     final file = VaultFile(
@@ -71,7 +78,7 @@ class FilesRepository {
       size: bytes.length,
       createdAt: DateTime.now(),
       kind: VaultFile.kindForExtension(ext),
-      sha256: CryptoService.sha256Base64(bytes),
+      sha256: await hash,
       note: note,
       thermalMeta: thermalMeta,
     );
@@ -87,7 +94,7 @@ class FilesRepository {
     try {
       final bytes = await _vault.readBlob(file.id);
       if (bytes == null) return false;
-      return CryptoService.sha256Base64(bytes) == file.sha256;
+      return await compute(CryptoService.sha256Base64, bytes) == file.sha256;
     } catch (_) {
       return false;
     }
@@ -106,5 +113,8 @@ class FilesRepository {
     await _persist();
   }
 
-  void clearMemory() => _files.clear();
+  void clearMemory() {
+    _files.clear();
+    _sorted = null;
+  }
 }

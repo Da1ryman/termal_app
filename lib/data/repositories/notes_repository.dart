@@ -13,14 +13,14 @@ class NotesRepository {
 
   final List<Note> _notes = [];
 
-  List<Note> get notes {
-    final sorted = [..._notes];
-    sorted.sort((a, b) {
+  /// Отсортированная копия — до следующего изменения списка.
+  List<Note>? _sorted;
+
+  List<Note> get notes => _sorted ??= List.unmodifiable([..._notes]
+    ..sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return b.updatedAt.compareTo(a.updatedAt);
-    });
-    return sorted;
-  }
+    }));
 
   int get count => _notes.length;
 
@@ -29,6 +29,7 @@ class NotesRepository {
 
   Future<void> load() async {
     _notes.clear();
+    _sorted = null;
     final raw = await _vault.readJson(_entry);
     if (raw is List) {
       for (final item in raw) {
@@ -41,8 +42,10 @@ class NotesRepository {
     }
   }
 
-  Future<void> _persist() =>
-      _vault.writeJson(_entry, _notes.map((n) => n.toJson()).toList());
+  Future<void> _persist() {
+    _sorted = null;
+    return _vault.writeJson(_entry, _notes.map((n) => n.toJson()).toList());
+  }
 
   Future<Note> create({String title = '', String body = ''}) async {
     final now = DateTime.now();
@@ -77,5 +80,8 @@ class NotesRepository {
     await _persist();
   }
 
-  void clearMemory() => _notes.clear();
+  void clearMemory() {
+    _notes.clear();
+    _sorted = null;
+  }
 }

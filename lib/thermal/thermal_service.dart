@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
+
 import '../core/app_logger.dart';
 import 'thermal_frame.dart';
 
@@ -14,21 +16,264 @@ class ThermalException implements Exception {
   String toString() => message;
 }
 
-/// Доступ к тепловизору FLIR Lepton 3.5.
-/// Физический вызов нативного слоя временно закомментирован для проверки основного функционала.
+/// Доступ к тепловизору FLIR Lepton 3.5 через нативный слой
+/// (android/app/src/main/kotlin/.../MainActivity.kt, метод getThermalSnapshot).
+///
+/// Это единственный источник данных для входа: обычная камера в приложении
+/// не используется.
+/// Кадр видоискателя: изображение, уже отрисованное FLIR SDK.
+class ThermalPicture {
+  const ThermalPicture({
+    required this.bytes,
+    required this.width,
+    required this.height,
+    required this.hasTemperatures,
+  });
+
+  /// JPEG-кадр.
+  final Uint8List bytes;
+  final int width;
+  final int height;
+
+  /// Были ли у этого кадра пригодные температуры. Если нет — показывать
+  /// картинку можно, а измерять по ней нельзя.
+  final bool hasTemperatures;
+
+  double get aspectRatio => height == 0 ? 3 / 4 : width / height;
+
+  factory ThermalPicture.fromMap(Map<dynamic, dynamic> map) {
+    final bytes = map['bytes'];
+    if (bytes is! Uint8List) {
+      throw ThermalException('BAD_FRAME', 'Кадр видоискателя без изображения');
+    }
+    return ThermalPicture(
+      bytes: bytes,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      hasTemperatures: map['hasTemperatures'] as bool? ?? false,
+    );
+  }
+}
+
+/// Этап подключения к тепловизору.
+enum ThermalLinkStage {
+  idle,
+  searching,
+  found,
+  connecting,
+  subscribing,
+  retrying,
+  live,
+  error,
+}
+
+/// Состояние связи с сенсором для индикатора в интерфейсе.
+class ThermalLinkStatus {
+  const ThermalLinkStatus(this.stage, {this.device, this.message});
+
+  final ThermalLinkStage stage;
+
+  /// Имя найденного модуля, например «BL9000 Pro».
+  final String? device;
+  final String? message;
+
+  static const ThermalLinkStatus idle = ThermalLinkStatus(ThermalLinkStage.idle);
+
+  bool get isLive => stage == ThermalLinkStage.live;
+  bool get isBusy =>
+      stage == ThermalLinkStage.searching ||
+      stage == ThermalLinkStage.found ||
+      stage == ThermalLinkStage.connecting ||
+      stage == ThermalLinkStage.subscribing ||
+      stage == ThermalLinkStage.retrying;
+
+  /// Короткая подпись для индикатора.
+  String get label {
+    switch (stage) {
+      case ThermalLinkStage.idle:
+        return 'Сенсор не опрашивается';
+      case ThermalLinkStage.searching:
+        return 'Поиск тепловизора…';
+      case ThermalLinkStage.found:
+        return 'Модуль найден${device == null ? '' : ': $device'}';
+      case ThermalLinkStage.connecting:
+        return 'Подключение к модулю…';
+      case ThermalLinkStage.subscribing:
+        return 'Запуск потока кадров…';
+      case ThermalLinkStage.retrying:
+        return message ?? 'Повторное подключение…';
+      case ThermalLinkStage.live:
+        return 'Поток идёт${device == null ? '' : ' · $device'}';
+      case ThermalLinkStage.error:
+        return message ?? 'Нет связи с тепловизором';
+    }
+  }
+
+  factory ThermalLinkStatus.fromMap(Map<dynamic, dynamic> map) {
+    final raw = map['stage'] as String? ?? 'idle';
+    final stage = ThermalLinkStage.values.firstWhere(
+      (s) => s.name == raw,
+      orElse: () => ThermalLinkStage.idle,
+    );
+    final rawMessage = map['message'] as String?;
+    return ThermalLinkStatus(
+      stage,
+      device: map['device'] as String?,
+      message: stage == ThermalLinkStage.error && rawMessage != null
+          ? ThermalService.describe(rawMessage)
+          : rawMessage,
+    );
+  }
+}
+
 class ThermalService {
-  // static const MethodChannel _channel = MethodChannel('com.example.thermal/channel');
+  static const MethodChannel _channel =
+      MethodChannel('com.example.thermal/channel');
+  static const EventChannel _frameChannel =
+      EventChannel('com.example.thermal/frames');
+
   static const int demoWidth = 160;
   static const int demoHeight = 120;
 
-  /// Снимок тепловизора (временно возвращает безопасный мок-кадр)
+  Stream<dynamic>? _events;
+
+  /// Общий поток событий сенсора: кадры видоискателя и смена статуса связи.
+  /// Соединение с тепловизором держится, пока на него кто-то подписан.
+  Stream<dynamic> get _rawEvents =>
+      _events ??= _frameChannel.receiveBroadcastStream().asBroadcastStream();
+
+  /// Живой видоискатель: готовые кадры тепловизора, ~10 к/с.
+  ///
+  /// Картинку отдаёт сам FLIR SDK (`ThermalImage.getImage()`), а не палитра
+  /// поверх температур: радиометрия на этом модуле часто приходит пустой,
+  /// изображение при этом нормальное.
+  Stream<ThermalPicture> get preview => _rawEvents
+      .where((e) => e is Map && e['event'] != 'status')
+      .map((e) => ThermalPicture.fromMap(e as Map));
+
+  /// Состояние связи с тепловизором — для индикатора на экране.
+  Stream<ThermalLinkStatus> get link => _rawEvents
+      .where((e) => e is Map && e['event'] == 'status')
+      .map((e) => ThermalLinkStatus.fromMap(e as Map));
+
+  /// Явно поднять соединение (например, при входе на экран с видоискателем).
+  /// Возвращает false, если сенсор не отозвался.
+  Future<bool> startStream() async {
+    try {
+      return await _channel.invokeMethod<bool>('startThermalStream') ?? false;
+    } on PlatformException catch (e) {
+      AppLogger.err('THERMAL', _humanize(e.code, e.message), e.details);
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> stopStream() async {
+    try {
+      await _channel.invokeMethod<void>('stopThermalStream');
+    } catch (_) {
+      // Отключение — операция «на всякий случай», её отказ не важен.
+    }
+  }
+
+  /// Снимок с физического сенсора в полном разрешении.
   Future<ThermalFrame> capture() async {
-    // ВРЕМЕННО ЗАКОММЕНТИРОВАНО:
-    // final result = await _channel.invokeMethod<List<dynamic>>('getThermalSnapshot');
-    // if (result == null || result.isEmpty) throw ThermalException('EMPTY_FRAME', '...');
-    // return ThermalFrame.fromFlat(...);
-    AppLogger.step('THERMAL', 'Физический FLIR отключён: сгенерирован безопасный тестовый кадр');
-    return demoFrame();
+    AppLogger.step('THERMAL', 'Запрос кадра у FLIR Lepton...');
+    try {
+      final result = await _channel
+          .invokeMapMethod<String, dynamic>('getThermalSnapshot');
+      if (result == null) {
+        throw ThermalException('EMPTY_FRAME', 'Сенсор вернул пустой кадр');
+      }
+      final frame = _decode(result);
+      AppLogger.success(
+        'THERMAL',
+        'Кадр получен: ${frame.width}x${frame.height}, '
+        '${frame.minTemp.toStringAsFixed(1)}..${frame.maxTemp.toStringAsFixed(1)} °C',
+      );
+      return frame;
+    } on PlatformException catch (e) {
+      final message = _humanize(e.code, e.message);
+      AppLogger.err('THERMAL', message, e.details);
+      throw ThermalException(e.code, message, details: e.details?.toString());
+    } on MissingPluginException {
+      const message =
+          'Нативный слой тепловизора недоступен на этой платформе. '
+          'Приложение рассчитано на устройство со встроенным FLIR Lepton.';
+      AppLogger.err('THERMAL', message, 'MissingPluginException');
+      throw ThermalException('NO_NATIVE', message);
+    }
+  }
+
+  /// Разбор кадра из нативного слоя: {width, height, data}.
+  /// `data` приходит как Float64List (снимок) или Float32List (видоискатель).
+  static ThermalFrame _decode(dynamic event, {String source = 'sensor'}) {
+    if (event is! Map) {
+      throw ThermalException('BAD_FRAME', 'Неожиданный формат кадра: $event');
+    }
+    final width = (event['width'] as num?)?.toInt() ?? 0;
+    final height = (event['height'] as num?)?.toInt() ?? 0;
+    final raw = event['data'];
+
+    final Float32List data;
+    if (raw is Float32List) {
+      data = raw;
+    } else if (raw is Float64List) {
+      data = Float32List(raw.length);
+      for (var i = 0; i < raw.length; i++) {
+        data[i] = raw[i];
+      }
+    } else if (raw is List) {
+      data = Float32List(raw.length);
+      for (var i = 0; i < raw.length; i++) {
+        data[i] = (raw[i] as num).toDouble();
+      }
+    } else {
+      throw ThermalException('BAD_FRAME', 'Кадр без данных');
+    }
+
+    if (data.isEmpty || width <= 0 || height <= 0 ||
+        data.length < width * height) {
+      throw ThermalException(
+        'EMPTY_FRAME',
+        'Сенсор вернул некорректный кадр (${width}x$height, ${data.length})',
+      );
+    }
+
+    return ThermalFrame(
+      data: data,
+      width: width,
+      height: height,
+      capturedAt: DateTime.now(),
+      source: source,
+    );
+  }
+
+  /// Сообщение об ошибке из нативного слоя уже человекочитаемо —
+  /// метод оставлен точкой расширения для будущих кодов.
+  static String describe(String message) => message;
+
+  static String _humanize(String code, String? message) {
+    switch (code) {
+      case 'TIMEOUT':
+        return 'Камера не ответила. Убедитесь, что штатное приложение '
+            'MyFLIR Pro полностью выгружено из памяти — оно монопольно '
+            'держит шину связи с модулем Lepton.';
+      case 'PERMISSION_DENIED':
+        return 'Нет разрешения на камеру: выдайте его в системном диалоге '
+            'и повторите попытку.';
+      case 'DISCONNECT_ERROR':
+        return 'Сенсор разорвал соединение: ${message ?? ''}';
+      case 'CONNECT_ERROR':
+        return 'Не удалось подключиться к сенсору: ${message ?? ''}';
+      case 'SCAN_ERROR':
+        return 'Не удалось начать поиск сенсора: ${message ?? ''}';
+      case 'PROCESS_ERROR':
+        return 'Ошибка обработки кадра: ${message ?? ''}';
+      default:
+        return message ?? 'Неизвестная ошибка тепловизора ($code)';
+    }
   }
 
   /// Синтетический кадр: фон + тепловой силуэт головы и плеч.

@@ -5,11 +5,12 @@ import '../../app/vault_controller.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/models/stats.dart';
-import '../../thermal/recognition_service.dart';
+import '../../vision/face_geometry.dart';
+import '../../vision/face_identity_service.dart';
 import '../widgets/charts.dart';
-import '../widgets/fusion_view.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/gradient_button.dart';
+import 'face_sample_page.dart';
 
 /// Настройки и аналитика: входы, метрики модели, безопасность.
 class SettingsPage extends StatefulWidget {
@@ -185,7 +186,7 @@ class _UsageTabState extends State<_UsageTab> {
             Expanded(
               child: MetricTile(
                 label: 'Распознано',
-                value: '${stats.thermalLogins}',
+                value: '${stats.recognizedLogins}',
                 hint: 'отказов: ${stats.failedLogins}',
                 icon: Icons.face_retouching_natural,
                 accent: AppColors.cold,
@@ -296,10 +297,10 @@ class _UsageTabState extends State<_UsageTab> {
             const SizedBox(width: 10),
             Expanded(
               child: MetricTile(
-                label: 'Снимков',
-                value: '${stats.counters.captures}',
-                hint: 'за всё время',
-                icon: Icons.camera_outlined,
+                label: 'Попыток',
+                value: '${stats.attempts.length}',
+                hint: 'все эксперименты',
+                icon: Icons.science_outlined,
                 accent: AppColors.hot,
               ),
             ),
@@ -339,79 +340,56 @@ class _ModelTab extends StatefulWidget {
 }
 
 class _ModelTabState extends State<_ModelTab> {
-  late double _threshold = widget.controller.settings.matchThreshold;
-  bool _busy = false;
+  late double _threshold = widget.controller.settings.identityThreshold;
   bool _testOk = false;
   String? _testMessage;
 
-  /// Добавление эталона прямо из настроек: снимок делается тем же путём,
-  /// что и вход, поэтому профиль пополняется сопоставимыми кадрами.
+  /// Добавление эталона из настроек: проба снимается тем же видеопотоком,
+  /// что и при входе, поэтому профиль пополняется сопоставимыми данными.
   Future<void> _addSample() async {
     final controller = widget.controller;
+    final probe = await Navigator.of(context).push<FaceProbe>(MaterialPageRoute(
+      builder: (_) =>
+          const FaceSamplePage(title: 'Новый эталон', action: 'Снять эталон'),
+    ));
+    if (probe == null || !mounted) return;
+    await controller.addFaceTemplate(probe);
+    if (!mounted) return;
     setState(() {
-      _busy = true;
-      _testMessage = null;
+      _testOk = true;
+      _testMessage = 'Эталон добавлен, всего ${controller.bio.faceCount}.';
     });
-    try {
-      final capture = await controller.captureFused();
-      final signature = controller.recognizer.extract(capture.frame);
-      if (signature.quality < 0.35) {
-        setState(() {
-          _busy = false;
-          _testOk = false;
-          _testMessage = 'Кадр не годится для эталона: качество '
-              '${Fmt.percent(signature.quality, digits: 0)}.';
-        });
-        return;
-      }
-      await controller.bio.enroll(signature);
-      setState(() {
-        _busy = false;
-        _testOk = true;
-        _testMessage = 'Эталон добавлен, всего ${controller.bio.count}.';
-      });
-    } catch (e) {
-      setState(() {
-        _busy = false;
-        _testOk = false;
-        _testMessage = 'Сенсор недоступен: $e';
-      });
-    }
   }
 
-  /// Самопроверка: прогон кадра через модель без входа в хранилище.
+  /// Самопроверка: проба лица через модель без входа в хранилище.
   Future<void> _selfTest() async {
     final controller = widget.controller;
+    final probe = await Navigator.of(context).push<FaceProbe>(MaterialPageRoute(
+      builder: (_) => const FaceSamplePage(
+        title: 'Проверка распознавания',
+        action: 'Проверить',
+      ),
+    ));
+    if (probe == null || !mounted) return;
+    final result = await controller.verifyFace(probe);
+    if (!mounted) return;
     setState(() {
-      _busy = true;
-      _testMessage = null;
+      _testOk = result.accepted;
+      _testMessage = result.accepted
+          ? 'Узнан: схожесть ${Fmt.percent(result.score)} при пороге '
+              '${Fmt.percent(result.threshold)}, '
+              '${probe.latencyMs + result.latencyMs} мс.'
+          : 'Не узнан: схожесть ${Fmt.percent(result.score)} ниже порога '
+              '${Fmt.percent(result.threshold)}.';
     });
-    try {
-      final result = await controller.verifyThermal();
-      setState(() {
-        _busy = false;
-        _testOk = result.accepted;
-        _testMessage = result.accepted
-            ? 'Узнан: схожесть ${Fmt.percent(result.score)} при пороге '
-                '${Fmt.percent(result.threshold, digits: 0)}, ${result.latencyMs} мс.'
-            : 'Не узнан: схожесть ${Fmt.percent(result.score)} ниже порога '
-                '${Fmt.percent(result.threshold, digits: 0)}.';
-      });
-    } catch (e) {
-      setState(() {
-        _busy = false;
-        _testOk = false;
-        _testMessage = 'Сенсор недоступен: $e';
-      });
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final metrics = controller.stats.metrics(
-      threshold: controller.settings.matchThreshold,
-      templateCount: controller.bio.count,
+      threshold: controller.settings.identityThreshold,
+      templateCount: controller.bio.faceCount,
     );
     final events = controller.stats.recognitions.reversed.take(8).toList();
 
@@ -438,8 +416,8 @@ class _ModelTabState extends State<_ModelTab> {
                     _KeyValue('Попыток', '${metrics.total}'),
                     _KeyValue('Размечено', '${metrics.labeled}'),
                     _KeyValue('Шаблонов', '${metrics.templateCount} / '
-                        '${RecognitionService.maxTemplates}'),
-                    _KeyValue('Вектор', '${RecognitionService.vectorDim} признаков'),
+                        '${FaceGeometry.maxTemplates}'),
+                    _KeyValue('Вектор', '${FaceGeometry.vectorDim} признаков'),
                   ],
                 ),
               ),
@@ -555,7 +533,7 @@ class _ModelTabState extends State<_ModelTab> {
               ScoreDistribution(
                 genuine: metrics.genuineScores,
                 impostor: metrics.impostorScores,
-                threshold: controller.settings.matchThreshold,
+                threshold: controller.settings.identityThreshold,
               ),
               const SizedBox(height: 12),
               const ChartLegend(items: [
@@ -577,7 +555,7 @@ class _ModelTabState extends State<_ModelTab> {
                   thresholds: metrics.roc.map((p) => p.threshold).toList(),
                   far: metrics.roc.map((p) => p.far).toList(),
                   frr: metrics.roc.map((p) => p.frr).toList(),
-                  current: controller.settings.matchThreshold,
+                  current: controller.settings.identityThreshold,
                 ),
                 const SizedBox(height: 12),
                 const ChartLegend(items: [
@@ -621,7 +599,7 @@ class _ModelTabState extends State<_ModelTab> {
                 divisions: 39,
                 onChanged: (v) => setState(() => _threshold = v),
                 onChangeEnd: (v) {
-                  controller.settings.matchThreshold =
+                  controller.settings.identityThreshold =
                       double.parse(v.toStringAsFixed(3));
                   controller.saveSettings();
                 },
@@ -640,7 +618,7 @@ class _ModelTabState extends State<_ModelTab> {
                   color: AppColors.amber,
                   onPressed: () {
                     setState(() => _threshold = metrics.eerThreshold);
-                    controller.settings.matchThreshold =
+                    controller.settings.identityThreshold =
                         double.parse(metrics.eerThreshold.toStringAsFixed(3));
                     controller.saveSettings();
                   },
@@ -653,26 +631,21 @@ class _ModelTabState extends State<_ModelTab> {
         GlassCard(
           child: Column(
             children: [
-              _KeyValue('Эталонов в профиле', '${controller.bio.count}'),
+              _KeyValue('Эталонов в профиле', '${controller.bio.faceCount}'),
               _KeyValue('Последний снят', Fmt.relative(controller.bio.lastEnrolled)),
-              _KeyValue(
-                'Опорная температура сцены',
-                controller.bio.isEnrolled
-                    ? Fmt.temp(controller.bio.referenceAmbient)
-                    : '—',
-              ),
+              _KeyValue('Метод', 'геометрия лица · ML Kit'),
               const SizedBox(height: 12),
               OutlineButton(
-                label: _busy ? 'Снимаем…' : 'Добавить эталон',
+                label: 'Добавить эталон',
                 icon: Icons.add_a_photo_outlined,
                 color: AppColors.cold,
-                onPressed: _busy ? null : _addSample,
+                onPressed: _addSample,
               ),
               const SizedBox(height: 10),
               OutlineButton(
-                label: _busy ? 'Проверяем…' : 'Проверить распознавание',
+                label: 'Проверить распознавание',
                 icon: Icons.fact_check_outlined,
-                onPressed: _busy ? null : _selfTest,
+                onPressed: _selfTest,
               ),
               if (_testMessage != null) ...[
                 const SizedBox(height: 12),
@@ -687,8 +660,8 @@ class _ModelTabState extends State<_ModelTab> {
               ],
               const SizedBox(height: 12),
               const Text(
-                'Профиль пополняется автоматически при уверенном совпадении: '
-                'модель подстраивается под изменения температуры и ракурса. '
+                'Профиль пополняется автоматически, когда вход прошёл с запасом '
+                'по схожести: модель подстраивается под освещение и ракурс. '
                 'Пароля нет, поэтому последний эталон удалить нельзя — иначе '
                 'в хранилище будет не войти.',
                 style: TextStyle(
@@ -698,9 +671,9 @@ class _ModelTabState extends State<_ModelTab> {
           ),
         ),
         const SectionHeader('Эталоны', icon: Icons.photo_library_outlined),
-        ...List.generate(controller.bio.templates.length, (i) {
-          final template = controller.bio.templates[i];
-          final canDelete = controller.bio.count > 1;
+        ...List.generate(controller.bio.faceCount, (i) {
+          final template = controller.bio.faceTemplates[i];
+          final canDelete = controller.bio.faceCount > 1;
           return Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: GlassCard(
@@ -722,8 +695,7 @@ class _ModelTabState extends State<_ModelTab> {
                           ),
                         ),
                         Text(
-                          '${Fmt.dateTime(template.createdAt)} · фон '
-                          '${Fmt.temp(template.ambient)}',
+                          Fmt.dateTime(template.createdAt),
                           style: const TextStyle(
                               fontSize: 10.5, color: AppColors.textFaint),
                         ),
@@ -752,8 +724,8 @@ class _ModelTabState extends State<_ModelTab> {
         if (events.isEmpty)
           const GlassCard(
             child: Text(
-              'Пока ни одной попытки. Включите проверку по термограмме '
-              'в разделе «Защита» — метрики начнут накапливаться.',
+              'Пока ни одной попытки. Метрики начнут накапливаться после '
+              'первых входов или самопроверки распознавания.',
               style: TextStyle(fontSize: 12.5, color: AppColors.textFaint, height: 1.45),
             ),
           )
@@ -820,7 +792,7 @@ class _RecognitionRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   '${Fmt.dateTime(event.timestamp)} · '
-                  'качество ${Fmt.percent(event.quality, digits: 0)} · '
+                  'пригодных кадров ${Fmt.percent(event.quality, digits: 0)} · '
                   '${event.latencyMs} мс · '
                   '${_labelName(event.label)}',
                   style: const TextStyle(fontSize: 10.5, color: AppColors.textFaint),
@@ -874,7 +846,7 @@ class _SecurityTabState extends State<_SecurityTab> {
         title: const Text('Стереть хранилище?'),
         content: const Text(
           'Будут безвозвратно удалены все файлы, заметки, статистика, '
-          'тепловой профиль и ключевой материал. Восстановления нет — '
+          'профиль лица и ключевой материал. Восстановления нет — '
           'пароля, которым можно было бы открыть копию, не существует.',
         ),
         actions: [
@@ -924,26 +896,6 @@ class _SecurityTabState extends State<_SecurityTab> {
     }
   }
 
-  Future<void> _toggleCamera(bool value) async {
-    final controller = widget.controller;
-    controller.settings.cameraEnabled = value;
-    await controller.saveSettings();
-    if (value) {
-      await controller.startCamera();
-    } else {
-      await controller.stopCamera();
-    }
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _switchLens(bool front) async {
-    final controller = widget.controller;
-    controller.settings.frontCamera = front;
-    await controller.saveSettings();
-    await controller.startCamera();
-    if (mounted) setState(() {});
-  }
-
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -966,7 +918,7 @@ class _SecurityTabState extends State<_SecurityTab> {
                   const SizedBox(width: 10),
                   const Expanded(
                     child: Text(
-                      'Только термограмма',
+                      'Лицо + термограмма',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
@@ -974,14 +926,16 @@ class _SecurityTabState extends State<_SecurityTab> {
                       ),
                     ),
                   ),
-                  Pill('${controller.bio.count} эталонов', color: AppColors.cold),
+                  Pill('${controller.bio.faceCount} эталонов', color: AppColors.cold),
                 ],
               ),
               const SizedBox(height: 10),
               const Text(
                 'Пароля в приложении нет. Ключ шифрования заворачивает само '
-                'устройство, а отдать его приложению разрешает только '
-                'распознавание владельца по тепловому кадру.',
+                'устройство, а отдать его приложению разрешает двухэтапная '
+                'проверка: сначала тепловизор по контуру лица подтверждает, '
+                'что перед камерой живой человек, а не фото, затем обычная '
+                'камера узнаёт владельца по геометрии лица.',
                 style: TextStyle(
                     fontSize: 12.5, color: AppColors.textDim, height: 1.45),
               ),
@@ -1029,38 +983,22 @@ class _SecurityTabState extends State<_SecurityTab> {
             ],
           ),
         ),
-        const SectionHeader('Камера и совмещение', icon: Icons.camera_outlined),
+        const SectionHeader('Тепловизор', icon: Icons.thermostat),
         GlassCard(
           child: Column(
             children: [
-              _SwitchRow(
-                title: 'Совмещать с камерой',
-                subtitle: controller.camera.isReady
-                    ? 'Видоискатель помогает навестись, снимок ложится под термограмму'
-                    : (controller.camera.lastError ?? 'Камера не запущена'),
-                value: settings.cameraEnabled,
-                onChanged: _toggleCamera,
-              ),
-              const Divider(height: 22),
-              _SwitchRow(
-                title: 'Фронтальная камера',
-                subtitle: 'Тепловой модуль стоит сзади — по умолчанию тыловая',
-                value: settings.frontCamera,
-                onChanged: settings.cameraEnabled ? _switchLens : null,
-              ),
-              const Divider(height: 18),
-              FusionControls(
-                opacity: settings.fusionOpacity,
-                zoom: settings.thermalZoom,
-                onOpacity: (v) => setState(() => settings.fusionOpacity = v),
-                onZoom: (v) => setState(() => settings.thermalZoom = v),
-                onCommit: controller.saveSettings,
-              ),
+              _KeyValue('Источник кадров',
+                  settings.demoMode ? 'демо-генератор' : 'FLIR Lepton 3.5'),
+              _KeyValue('Канал', 'com.example.thermal/channel'),
+              _KeyValue('Камера видимого диапазона', 'идентификация · ML Kit'),
+              const SizedBox(height: 10),
               const Text(
-                'Поля зрения объективов не совпадают: масштаб подбирается '
-                'один раз под конкретное устройство.',
+                'Камеры работают по очереди: сначала тепловизор проверяет '
+                'живость, затем он отключается и на время идентификации '
+                'включается обычная камера. Одновременно они не работают — '
+                'обычная камера конфликтовала бы с FLIR SDK за доступ к модулю.',
                 style: TextStyle(
-                    fontSize: 11.5, color: AppColors.textFaint, height: 1.4),
+                    fontSize: 11.5, color: AppColors.textFaint, height: 1.45),
               ),
             ],
           ),
@@ -1071,20 +1009,10 @@ class _SecurityTabState extends State<_SecurityTab> {
             children: [
               _SwitchRow(
                 title: 'Сглаживание кадра',
-                subtitle: 'Билинейная интерполяция при отрисовке',
+                subtitle: 'Билинейная интерполяция при просмотре сохранённых термограмм',
                 value: settings.smoothing,
                 onChanged: (v) {
                   settings.smoothing = v;
-                  controller.saveSettings();
-                },
-              ),
-              const Divider(height: 22),
-              _SwitchRow(
-                title: 'Сетка кадра',
-                subtitle: 'Разметка 3×3 поверх термограммы',
-                value: settings.showGrid,
-                onChanged: (v) {
-                  settings.showGrid = v;
                   controller.saveSettings();
                 },
               ),
@@ -1115,7 +1043,7 @@ class _SecurityTabState extends State<_SecurityTab> {
               const SizedBox(height: 12),
               const Text(
                 'Заметки, метаданные файлов, их содержимое, статистика и '
-                'тепловые эталоны лежат в отдельных контейнерах, зашифрованных '
+                'эталоны лица лежат в отдельных контейнерах, зашифрованных '
                 'одним ключом данных. Сам ключ приложение не хранит: его '
                 'разворачивает устройство, и только при разблокированном экране.',
                 style: TextStyle(
@@ -1149,7 +1077,7 @@ class _SecurityTabState extends State<_SecurityTab> {
         Center(
           child: Text(
             'Thermal Vault · FLIR Lepton 3.5 · '
-            '${RecognitionService.vectorDim} признаков модели',
+            '${FaceGeometry.vectorDim} признаков модели',
             style: const TextStyle(fontSize: 11, color: AppColors.textFaint),
           ),
         ),

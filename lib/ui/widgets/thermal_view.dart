@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -64,16 +63,12 @@ class _ThermalViewState extends State<ThermalView> {
   Future<void> _rebuildImage() async {
     final generation = ++_generation;
     final frame = widget.frame;
-    final palette = ThermalPalette.byIndex(widget.paletteIndex);
-    final lut = palette.lut();
-
-    final pixels = Uint32List(frame.width * frame.height);
-    final minT = frame.minTemp;
-    final span = frame.span;
-    for (var i = 0; i < pixels.length && i < frame.data.length; i++) {
-      final norm = ((frame.data[i] - minT) / span).clamp(0.0, 1.0);
-      pixels[i] = lut[(norm * 255).round()];
-    }
+    final pixels = ThermalPalette.byIndex(widget.paletteIndex).colorize(
+      frame.data,
+      frame.width * frame.height,
+      frame.minTemp,
+      frame.span,
+    );
 
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
@@ -196,15 +191,10 @@ class _ThermalPainter extends CustomPainter {
   }
 
   void _drawExtreme(Canvas canvas, Size size, {required bool hottest}) {
-    var idx = 0;
-    var best = frame.data.isEmpty ? 0.0 : frame.data[0];
-    for (var i = 1; i < frame.data.length; i++) {
-      final v = frame.data[i];
-      if (hottest ? v > best : v < best) {
-        best = v;
-        idx = i;
-      }
-    }
+    // Положение экстремумов кадр считает сам — не обходим его на каждой
+    // перерисовке (а их много, пока водят пальцем по термограмме).
+    final idx = hottest ? frame.maxIndex : frame.minIndex;
+    final best = hottest ? frame.maxTemp : frame.minTemp;
     if (frame.width == 0) return;
     final x = (idx % frame.width) / frame.width * size.width;
     final y = (idx ~/ frame.width) / frame.height * size.height;

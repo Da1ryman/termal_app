@@ -7,6 +7,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:thermal_app/data/models/stats.dart';
 import 'package:thermal_app/data/repositories/bio_repository.dart';
+import 'package:thermal_app/data/repositories/experiment_repository.dart';
 import 'package:thermal_app/data/repositories/files_repository.dart';
 import 'package:thermal_app/data/repositories/notes_repository.dart';
 import 'package:thermal_app/data/repositories/stats_repository.dart';
@@ -261,5 +262,56 @@ void main() {
     final after = stats.metrics(threshold: 0.95, templateCount: 3);
     expect(after.falsePositive, 1);
     expect(after.far, 0.5);
+  });
+
+  test('эталоны опыта хранятся отдельно от профиля владельца', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    final bio = BioRepository(vault);
+    await bio.load();
+
+    await bio.enrollFace([1, 2, 3]);
+    await bio.enrollExperiment(7, [4, 5, 6]);
+    await bio.enrollExperiment(7, [7, 8, 9]);
+    await bio.enrollExperiment(8, [1, 1, 1]);
+
+    expect(bio.faceCount, 1);
+    expect(bio.experimentTemplates(7), hasLength(2));
+    expect(bio.experimentTemplates(8), hasLength(1));
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    await bio.load();
+    expect(bio.experimentTemplates(7), hasLength(2));
+
+    await bio.clearExperiment(7);
+    expect(bio.experimentTemplates(7), isEmpty);
+    expect(bio.experimentTemplates(8), hasLength(1));
+    expect(bio.faceCount, 1);
+
+    // Сброс профиля владельца эталоны опытов не трогает.
+    await bio.clearProfile();
+    expect(bio.faceCount, 0);
+    expect(bio.experimentTemplates(8), hasLength(1));
+  });
+
+  test('история опытов переживает блокировку и помнит выгрузку', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    final experiments = ExperimentRepository(vault);
+    await experiments.load();
+    expect(experiments.all, isEmpty);
+
+    await experiments.create(number: 1, name: 'участник 1');
+    await experiments.create(number: 2);
+    await experiments.markExported(1);
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    await experiments.load();
+    expect(experiments.all.map((e) => e.number), [1, 2]);
+    expect(experiments.byNumber(1)!.name, 'участник 1');
+    expect(experiments.byNumber(1)!.exportedAt, isNotNull);
+    expect(experiments.byNumber(2)!.exportedAt, isNull);
   });
 }

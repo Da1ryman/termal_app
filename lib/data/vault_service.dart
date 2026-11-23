@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -103,9 +104,17 @@ class VaultService {
 
   String get protectionDescription => 'Парольная защита (шифрование временно отключено)';
 
-  bool get demoModeHint => true;
+  /// Флаг демо-источника нужен экрану входа ещё до открытия хранилища,
+  /// поэтому дублируется в открытой части заголовка.
+  /// По умолчанию выключен: кадры берутся с FLIR Lepton.
+  bool get demoModeHint => _header?['demoMode'] as bool? ?? false;
 
-  Future<void> setDemoModeHint(bool value) async {}
+  Future<void> setDemoModeHint(bool value) async {
+    if (_header == null) return;
+    if (_header!['demoMode'] == value) return;
+    _header!['demoMode'] = value;
+    await _saveHeader();
+  }
 
   static String _hashPassword(String password, String salt) {
     final bytes = utf8.encode('$password::$salt');
@@ -130,7 +139,7 @@ class VaultService {
       'protection': 'password',
       'passwordHash': hash,
       'salt': salt,
-      'demoMode': true,
+      'demoMode': false,
       'failedAttempts': 0,
     };
     await _saveHeader();
@@ -176,17 +185,19 @@ class VaultService {
   // --- Работа с открытыми JSON-контейнерами ---
 
   /// Чтение JSON-данных раздела (заметки, файлы, биометрия, статистика)
+  ///
+  /// Разбор идёт в фоновом изоляте: статистика опытов — это мегабайты JSON,
+  /// и на главном потоке их разбор подвешивал бы интерфейс при входе.
   Future<dynamic> readJson(String name) async {
     if (!_isUnlocked) {
       AppLogger.warn('VAULT', 'Попытка чтения заблокированного хранилища: $name');
       throw StateError('Хранилище заблокировано');
     }
 
-    final f = File(_entryPath(name));
-    if (await f.exists()) {
+    final path = _entryPath(name);
+    if (await File(path).exists()) {
       try {
-        final content = await f.readAsString();
-        return jsonDecode(content);
+        return await compute(_readJsonFile, path);
       } catch (e) {
         AppLogger.err('VAULT', 'Ошибка парсинга JSON: $name', e);
       }
@@ -206,15 +217,38 @@ class VaultService {
     return null;
   }
 
-  /// Запись JSON-данных раздела в открытом виде
+  final Map<String, _CoalescingWriter> _writers = {};
+
+  /// Запись JSON-данных раздела в открытом виде.
+  ///
+  /// Кодирование и запись идут в фоновом изоляте. Пока предыдущая запись
+  /// раздела не закончилась, новые значения не встают в очередь, а
+  /// заменяют друг друга: на диск уходит только последнее, а все
+  /// ожидающие узнают об окончании этой одной записи.
   Future<void> writeJson(String name, Object? value) async {
     if (!_isUnlocked) {
       throw StateError('Хранилище заблокировано');
     }
+    final path = _entryPath(name);
+    final writer = _writers[name] ??= _CoalescingWriter();
+    await writer.submit(value, (v) => _writeJsonFile(path, v));
+  }
 
-    final jsonStr = jsonEncode(value);
-    final f = File(_entryPath(name));
-    await f.writeAsString(jsonStr, flush: true);
+  static Future<void> _writeJsonFile(String path, Object? value) =>
+      compute(_writeJsonSync, (path, value));
+
+  // Работа фоновых изолятов. Функции верхнего уровня класса: в изолят
+  // уходят только путь и данные, без состояния сервиса.
+
+  static dynamic _readJsonFile(String path) =>
+      jsonDecode(File(path).readAsStringSync());
+
+  /// Через временный файл: оборванная запись не портит прежний контейнер.
+  static void _writeJsonSync((String, Object?) job) {
+    final (path, value) = job;
+    final tmp = File('$path.tmp');
+    tmp.writeAsStringSync(jsonEncode(value), flush: true);
+    tmp.renameSync(path);
   }
 
   /// Чтение тела сохранённого файла
@@ -255,7 +289,11 @@ class VaultService {
     if (!_initialized) return 0;
     final dir = Directory(_blobsPath);
     if (!await dir.exists()) return 0;
-    return dir.listSync().whereType<File>().length;
+    var count = 0;
+    await for (final e in dir.list(followLinks: false)) {
+      if (e is File) count++;
+    }
+    return count;
   }
 
   Future<void> wipe() async {
@@ -267,5 +305,39 @@ class VaultService {
     await _root.create(recursive: true);
     await Directory(_blobsPath).create(recursive: true);
     _header = null;
+  }
+}
+
+/// Запись одного раздела: не больше одной операции одновременно, а всё,
+/// что пришло за время записи, сливается в одну следующую.
+class _CoalescingWriter {
+  Object? _latest;
+  Completer<void>? _next;
+  Future<void>? _running;
+
+  Future<void> submit(Object? value, Future<void> Function(Object? value) write) {
+    _latest = value;
+    final next = _next ??= Completer<void>();
+    _running ??= _drain(write);
+    return next.future;
+  }
+
+  Future<void> _drain(Future<void> Function(Object? value) write) async {
+    try {
+      while (_next != null) {
+        final done = _next!;
+        final value = _latest;
+        _next = null;
+        _latest = null;
+        try {
+          await write(value);
+          done.complete();
+        } catch (e, st) {
+          done.completeError(e, st);
+        }
+      }
+    } finally {
+      _running = null;
+    }
   }
 }

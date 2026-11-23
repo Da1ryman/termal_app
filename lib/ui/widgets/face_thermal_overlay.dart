@@ -3,7 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
-import '../../thermal/face_detector_service.dart';
+import '../../thermal/face_features.dart';
 import '../../thermal/face_thermal_mapper.dart';
 import '../../thermal/thermal_frame.dart';
 

@@ -218,7 +218,6 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
               children: [
                 FusionView(
                   frame: frame,
-                  photo: _framePhoto,
                   opacity: _opacity,
                   zoom: controller.settings.thermalZoom,
                   paletteIndex: controller.settings.paletteIndex,
