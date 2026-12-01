@@ -1,6 +1,8 @@
 import 'dart:math';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
@@ -19,8 +21,6 @@ class ThermalException implements Exception {
 /// Доступ к тепловизору FLIR Lepton 3.5 через нативный слой
 /// (android/app/src/main/kotlin/.../MainActivity.kt, метод getThermalSnapshot).
 ///
-/// Это единственный источник данных для входа: обычная камера в приложении
-/// не используется.
 /// Кадр видоискателя: изображение, уже отрисованное FLIR SDK.
 class ThermalPicture {
   const ThermalPicture({
@@ -28,10 +28,13 @@ class ThermalPicture {
     required this.width,
     required this.height,
     required this.hasTemperatures,
+    this.visualBytes,
   });
 
   /// JPEG-кадр.
   final Uint8List bytes;
+  /// JPEG видимого диапазона, если SDK приложил его к этому же кадру.
+  final Uint8List? visualBytes;
   final int width;
   final int height;
 
@@ -48,6 +51,10 @@ class ThermalPicture {
     }
     return ThermalPicture(
       bytes: bytes,
+      visualBytes: switch (map['visualBytes']) {
+        Uint8List data when data.isNotEmpty => data,
+        _ => null,
+      },
       width: (map['width'] as num?)?.toInt() ?? 0,
       height: (map['height'] as num?)?.toInt() ?? 0,
       hasTemperatures: map['hasTemperatures'] as bool? ?? false,
@@ -127,6 +134,7 @@ class ThermalLinkStatus {
 }
 
 class ThermalService {
+  bool get isSupported => !kIsWeb && Platform.isAndroid;
   static const MethodChannel _channel =
       MethodChannel('com.example.thermal/channel');
   static const EventChannel _frameChannel =

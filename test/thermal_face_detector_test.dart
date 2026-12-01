@@ -36,6 +36,17 @@ ThermalFrame _hotSpot({
 }
 
 void main() {
+  test('оптическое изображение относится только к своей паре кадров FLIR', () {
+    final thermal = Uint8List.fromList([1, 2]);
+    final visible = Uint8List.fromList([3, 4]);
+    final payload = {'bytes': thermal, 'width': 160, 'height': 120};
+    final paired = ThermalPicture.fromMap({...payload, 'visualBytes': visible});
+    expect(paired.bytes, same(thermal));
+    expect(paired.visualBytes, same(visible));
+    expect(ThermalPicture.fromMap(payload).visualBytes, isNull);
+    expect(ThermalPicture.fromMap({...payload, 'visualBytes': Uint8List(0)}).visualBytes, isNull);
+  });
+
   final detector = ThermalFaceDetector();
   final thermal = ThermalService();
 

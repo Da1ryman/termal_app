@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,8 +14,64 @@ import 'package:thermal_app/data/repositories/notes_repository.dart';
 import 'package:thermal_app/data/repositories/stats_repository.dart';
 import 'package:thermal_app/data/vault_service.dart';
 import 'package:thermal_app/platform/device_key_service.dart';
+import 'package:thermal_app/app/vault_controller.dart';
+import 'package:thermal_app/vision/face_identity_service.dart';
 import 'package:thermal_app/thermal/recognition_service.dart';
 import 'package:thermal_app/thermal/thermal_service.dart';
+
+class _TestFaceService extends FaceIdentityService {
+  int frames = 0;
+
+  @override
+  Future<FaceObservation?> processVisualJpeg(Uint8List jpeg) async {
+    frames++;
+    return FaceObservation(faceFound: true, timestamp: DateTime.now(),
+        faceSize: 0.5, descriptor: const [1, 2]);
+  }
+}
+
+class _TestThermalService extends ThermalService {
+  @override
+  bool get isSupported => true;
+  final frames = StreamController<ThermalPicture>.broadcast(sync: true);
+  int starts = 0;
+  int stops = 0;
+  @override
+  Stream<ThermalPicture> get preview => frames.stream;
+  @override
+  Stream<ThermalLinkStatus> get link => const Stream.empty();
+  @override
+  Future<bool> startStream() async {
+    starts++;
+    return true;
+  }
+  @override
+  Future<void> stopStream() async { stops++; }
+}
+
+class _SessionController extends VaultController {
+  @override
+  final _TestThermalService thermal = _TestThermalService();
+  @override
+  final _TestFaceService faceId = _TestFaceService();
+}
+
+class _DualController extends VaultController {
+  @override
+  final _TestFaceService faceId = _TestFaceService();
+  final pendingCapture = Completer<ThermalCapture>();
+  final captureStarted = Completer<void>();
+
+  @override
+  void startPreview() {}
+  @override
+  void stopPreview() {}
+  @override
+  Future<ThermalCapture> captureAndAnalyze({bool stranger = false}) {
+    captureStarted.complete();
+    return pendingCapture.future;
+  }
+}
 
 class _TempPathProvider extends PathProviderPlatform with MockPlatformInterfaceMixin {
   _TempPathProvider(this.dir);
@@ -69,6 +126,49 @@ void main() {
     await vault.init();
     return vault;
   }
+
+  test('экраны и повторные пробы используют одну сессию FLIR', () async {
+    final c = _SessionController()..startPreview();
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await c.startCamera();
+      final result = c.collectFaceProbe(frames: 3);
+      for (var i = 0; i < 3; i++) {
+        c.thermal.frames.add(ThermalPicture(bytes: Uint8List(1), visualBytes: Uint8List(1),
+            width: 160, height: 120, hasTemperatures: true));
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect((await result).ok, isTrue);
+      await c.stopCamera();
+      expect(c.thermal.stops, 0);
+      expect(c.camera.isActive, isFalse);
+    }
+    expect(c.thermal.starts, 1);
+    c.stopPreview();
+    expect(c.thermal.stops, 1);
+    c.dispose();
+    await c.thermal.frames.close();
+  });
+
+  test('оптическая проба собирается, пока идёт тепловая проверка', () async {
+    final controller = _DualController();
+    await controller.init();
+    await controller.vault.createVault();
+    await controller.bio.enrollFace([1, 2]);
+    final result = controller.experimentAttempt(1);
+    await controller.captureStarted.future.timeout(const Duration(seconds: 2));
+    for (var i = 0; i < 5; i++) {
+      controller.pictures.value = ThermalPicture(bytes: Uint8List(1),
+          visualBytes: Uint8List(1), width: 160, height: 120, hasTemperatures: true);
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(controller.faceId.frames, 5);
+    expect(controller.lastExperimentResult, isNull);
+    final frame = controller.thermal.demoFrame(jitter: 0);
+    controller.pendingCapture.complete(
+        ThermalCapture(frame, controller.faceDetector.detect(frame), null));
+    expect((await result).success, isTrue);
+    controller.dispose();
+  });
 
   test('полный цикл: создание, запись, блокировка, вход', () async {
     final vault = await openVault();

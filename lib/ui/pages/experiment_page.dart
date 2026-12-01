@@ -99,6 +99,7 @@ class _ExperimentPageState extends State<ExperimentPage> {
     if (!_busy) return 'Сделать попытку';
     return switch (stage) {
       AuthStage.identifying => 'Идентификация…',
+      AuthStage.dual => 'Проверяем живость и лицо…',
       AuthStage.liveness => 'Проверка живости…',
       AuthStage.idle => 'Сохраняем…',
     };

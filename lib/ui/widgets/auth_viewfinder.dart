@@ -5,39 +5,136 @@ import '../../core/theme.dart';
 import '../../thermal/thermal_service.dart';
 import '../../vision/face_identity_service.dart';
 import 'camera_viewfinder.dart';
-import 'fusion_view.dart';
+import 'live_picture.dart';
 import 'thermal_link_badge.dart';
 
-/// Видоискатель двухэтапной проверки: в ожидании и на первом этапе —
-/// тепловой поток, на втором — обычная камера с контуром лица.
-///
-/// Кадры приходят через [VaultController.pictures] и
-/// [VaultController.observations]: на каждом кадре перестраивается только
-/// сам видоискатель, а не весь экран.
-class AuthViewfinder extends StatelessWidget {
+/// Нажатие на малое окно меняет видоискатели местами.
+class AuthViewfinder extends StatefulWidget {
   const AuthViewfinder({super.key, required this.controller});
   final VaultController controller;
 
   @override
+  State<AuthViewfinder> createState() => _AuthViewfinderState();
+}
+
+class _AuthViewfinderState extends State<AuthViewfinder> {
+  bool _opticalMain = false;
+
+  @override
   Widget build(BuildContext context) {
-    if (controller.authStage == AuthStage.identifying) {
-      return CameraViewfinder(
-        controller: controller.camera.controller,
-        observations: controller.observations,
-        placeholder: CameraPlaceholder(error: controller.cameraError),
-      );
-    }
-    final placeholder = ThermalPlaceholder(demo: controller.settings.demoMode);
-    return RepaintBoundary(
-      child: ValueListenableBuilder<ThermalPicture?>(
-        valueListenable: controller.pictures,
-        builder: (context, picture, _) => FusionView(
-          picture: picture,
-          paletteIndex: controller.settings.paletteIndex,
-          smoothing: controller.settings.smoothing,
-          showMarkers: false,
-          interactive: false,
-          placeholder: placeholder,
+    final controller = widget.controller;
+    return AspectRatio(
+      aspectRatio: 4 / 3,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: ValueListenableBuilder<ThermalPicture?>(
+          valueListenable: controller.pictures,
+          builder: (context, picture, _) {
+            Widget pane(bool optical, {required bool small}) {
+              final title = optical ? 'Обычная камера' : 'Тепловизор';
+              final bytes = optical ? picture?.visualBytes : picture?.bytes;
+              final Widget feed;
+              if (optical && controller.demoMode && controller.camera.isReady) {
+                feed = CameraViewfinder(
+                  controller: controller.camera.controller,
+                  observations: controller.observations,
+                  borderRadius: 0,
+                );
+              } else if (bytes != null) {
+                feed = LivePicture(bytes: bytes, fit: BoxFit.contain);
+              } else {
+                feed = Center(
+                  child: Icon(
+                    optical
+                        ? Icons.videocam_off_outlined
+                        : Icons.thermostat_outlined,
+                    color: AppColors.textFaint,
+                  ),
+                );
+              }
+              return ColoredBox(
+                key: ValueKey(title),
+                color: AppColors.bgAlt,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    feed,
+                    Positioned(
+                      left: 4,
+                      bottom: 4,
+                      right: 4,
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: small ? 11 : 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final action = _opticalMain
+                ? 'Увеличить тепловизор'
+                : 'Увеличить обычную камеру';
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                pane(_opticalMain, small: false),
+                Positioned.fill(
+                  top: 8,
+                  right: 8,
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: FractionallySizedBox(
+                      widthFactor: 0.37,
+                      child: AspectRatio(
+                        aspectRatio: 4 / 3,
+                        child: Semantics(
+                          button: true,
+                          label: action,
+                          child: GestureDetector(
+                            onTap: () =>
+                                setState(() => _opticalMain = !_opticalMain),
+                            child: Container(
+                              padding: const EdgeInsets.all(2),
+                              decoration: BoxDecoration(
+                                color: Colors.white70,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(7),
+                                child: pane(!_opticalMain, small: true),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -60,7 +157,9 @@ class AuthStatusRow extends StatelessWidget {
           valueListenable: controller.observations,
           builder: (context, observation, _) => CameraBadge(
             stage: controller.authStage,
-            ready: controller.camera.isReady,
+            ready:
+                controller.camera.isReady ||
+                controller.lastPicture?.visualBytes != null,
             error: controller.cameraError,
             observation: observation,
           ),
@@ -92,15 +191,26 @@ class CameraBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (Color color, String label, bool busy) = switch (stage) {
-      // Камера работает только на втором этапе — после проверки живости.
-      AuthStage.identifying when !ready && error != null =>
-        (AppColors.danger, 'Камера: $error', false),
-      AuthStage.identifying when !ready => (AppColors.cold, 'Запуск камеры…', true),
-      AuthStage.identifying when observation?.usable ?? false =>
+      AuthStage.identifying when !ready && error != null => (
+        AppColors.danger,
+        'Камера: $error',
+        false,
+      ),
+      AuthStage.identifying when !ready => (
+        AppColors.cold,
+        'Запуск камеры…',
+        true,
+      ),
+      AuthStage.dual || AuthStage.identifying
+          when observation?.usable ?? false =>
         (AppColors.mint, 'Лицо в кадре', false),
-      AuthStage.identifying =>
-        (AppColors.textDim, observation?.hint ?? 'Ищем лицо', false),
-      _ => (AppColors.textFaint, 'Камера — после проверки живости', false),
+      AuthStage.dual || AuthStage.identifying => (
+        AppColors.textDim,
+        observation?.hint ?? 'Ищем лицо',
+        false,
+      ),
+      _ when ready => (AppColors.mint, 'Видеопоток подключён', false),
+      _ => (AppColors.textFaint, 'Ожидание камеры', false),
     };
 
     return Container(
@@ -133,41 +243,6 @@ class CameraBadge extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// Заглушка теплового видоискателя, пока тепловизор подключается.
-class ThermalPlaceholder extends StatelessWidget {
-  const ThermalPlaceholder({super.key, this.demo = false});
-
-  /// Демо-источник: живого потока нет, кадр синтезируется при попытке.
-  final bool demo;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.bgAlt,
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.thermostat, size: 46, color: AppColors.ember),
-            const SizedBox(height: 12),
-            Text(
-              demo ? 'Демо-источник тепловых кадров' : 'Подключаем тепловизор…',
-              style: const TextStyle(fontSize: 13, color: AppColors.textDim),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              demo
-                  ? 'Кадр синтезируется при попытке'
-                  : 'Держите лицо перед задней панелью',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textFaint),
-            ),
-          ],
-        ),
       ),
     );
   }

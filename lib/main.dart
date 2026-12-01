@@ -56,16 +56,20 @@ class _Gate extends StatefulWidget {
 
 class _GateState extends State<_Gate> with WidgetsBindingObserver {
   DateTime? _backgroundedAt;
+  late final VaultController _controller;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _controller = context.read<VaultController>();
+    _controller.startPreview();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _controller.stopPreview();
     super.dispose();
   }
 

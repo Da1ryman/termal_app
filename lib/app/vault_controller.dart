@@ -31,7 +31,7 @@ import '../vision/face_identity_service.dart';
 enum AppLockState { loading, needsEnrollment, locked, unlocked }
 
 /// Этап двухэтапного входа — для подписи в интерфейсе.
-enum AuthStage { idle, identifying, liveness }
+enum AuthStage { idle, identifying, liveness, dual }
 
 /// Кадр тепловизора вместе с разбором лица по нему.
 class ThermalCapture {
@@ -163,7 +163,7 @@ class VaultController extends ChangeNotifier {
 
   void _openThermal() {
     if (_previewSub != null) return;
-    if (settings.demoMode) return;
+    if (settings.demoMode || !thermal.isSupported) return;
 
     linkStatus = const ThermalLinkStatus(ThermalLinkStage.searching);
     // Нативный слой отпускает сенсор, когда экран уходит в фон, — после
@@ -237,24 +237,27 @@ class VaultController extends ChangeNotifier {
   /// [stopCamera] — в dispose. Камера держится, пока на неё смотрят.
   Future<void> startCamera() async {
     _cameraViewers++;
-    await _resumeCamera();
+    startPreview();
+    if (demoMode) await _resumeCamera();
   }
 
   Future<void> stopCamera() async {
     if (_cameraViewers > 0) _cameraViewers--;
+    stopPreview();
     if (_cameraViewers > 0) return;
-    await _releaseCamera();
+    observations.value = null;
+    if (camera.isActive) await _releaseCamera();
   }
 
   String? get cameraError => camera.lastError;
 
   Future<void> _resumeCamera() async {
-    if (_cameraViewers == 0 || camera.isReady) return;
+    if (!demoMode || _cameraViewers == 0 || camera.isReady) return;
     // Обычная камера и FLIR SDK вместе не работают: тепловой поток на это
     // время закрываем, он поднимется, когда камеру отпустят.
     _closeThermal();
     final ok = await camera.start();
-    if (ok && _cameraViewers > 0) {
+    if (ok && demoMode && _cameraViewers > 0) {
       await camera.startStream(_onCameraFrame);
     } else {
       if (ok) await camera.stop();
@@ -279,12 +282,53 @@ class VaultController extends ChangeNotifier {
     _collector?.add(observation);
   }
 
+  /// Используем только новые пары из текущей сессии FLIR.
+  Future<FaceProbe> _collectSdkProbe({
+    Future<_LivenessCheck>? thermalCheck,
+    int frames = 5,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final sw = Stopwatch()..start();
+    final collector = _ProbeCollector(frames);
+    var active = true;
+    var receivedVisual = false;
+    Future<void> onPicture() async {
+      final bytes = lastPicture?.visualBytes;
+      if (bytes == null) return;
+      receivedVisual = true;
+      final observation = await faceId.processVisualJpeg(bytes);
+      if (!active || observation == null) return;
+      observations.value = observation;
+      collector.add(observation);
+    }
+    startPreview();
+    pictures.addListener(onPicture);
+    try {
+      final stop = Completer<void>();
+      unawaited(thermalCheck?.then((check) {
+        if (!check.passed) stop.complete();
+      }));
+      await Future.any([collector.done.future, stop.future])
+          .timeout(timeout, onTimeout: () {});
+      if (receivedVisual) return collector.build(sw.elapsedMilliseconds);
+      return FaceProbe(descriptor: null, framesUsed: 0, framesSeen: 0,
+          faceFound: false, latencyMs: sw.elapsedMilliseconds,
+          failureReason: 'Нет оптических кадров от FLIR');
+    } finally {
+      active = false;
+      pictures.removeListener(onPicture);
+      stopPreview();
+      observations.value = null;
+    }
+  }
+
   /// Проба лица из видеопотока: [frames] пригодных кадров (анфас, лицо
   /// крупное, контур полный) или сколько успеет набраться за [timeout].
   Future<FaceProbe> collectFaceProbe({
     int frames = 5,
     Duration timeout = const Duration(seconds: 5),
   }) async {
+    if (!demoMode) return _collectSdkProbe(frames: frames, timeout: timeout);
     final sw = Stopwatch()..start();
     if (!camera.isReady) await _resumeCamera();
     if (!camera.isReady) {
@@ -472,27 +516,36 @@ class VaultController extends ChangeNotifier {
       );
     }
 
-    // --- Этап 1: живой ли человек ---
-    authStage = AuthStage.liveness;
+    authStage = settings.demoMode ? AuthStage.liveness : AuthStage.dual;
     notifyListeners();
-    final l = await _checkLiveness();
+    final thermalCheck = _checkLiveness();
+    final opticalCheck = settings.demoMode ? null : _collectSdkProbe(thermalCheck: thermalCheck);
+    final l = await thermalCheck;
+    final paired = await opticalCheck;
     liveness = l;
     if (l.error != null) return finish(AttemptOutcome.sensorError, l.error!);
     if (!l.passed) {
       return finish(AttemptOutcome.notLive, 'Живость не подтверждена: ${l.reason}');
     }
 
-    // --- Этап 2: кто перед камерой ---
-    // Обычная камера включается только сейчас: пока она работает, тепловой
-    // поток закрыт, а после выключения экран поднимает его снова.
-    authStage = AuthStage.identifying;
-    notifyListeners();
     final watch = Stopwatch()..start();
-    await startCamera();
-    final p = await collectFaceProbe();
-    final collectedMs = watch.elapsedMilliseconds;
-    final cameraDown = !camera.isReady;
-    await stopCamera();
+    final FaceProbe p;
+    var cameraDown = false;
+    if (paired != null) {
+      p = paired;
+      cameraDown = p.framesSeen == 0;
+    } else {
+      authStage = AuthStage.identifying;
+      notifyListeners();
+      await startCamera();
+      try {
+        p = await collectFaceProbe();
+        cameraDown = !camera.isReady;
+      } finally {
+        await stopCamera();
+      }
+    }
+    final collectedMs = (paired?.latencyMs ?? 0) + watch.elapsedMilliseconds;
     probe = p;
     identityMs = collectedMs;
     if (!p.ok) {
@@ -566,7 +619,6 @@ class VaultController extends ChangeNotifier {
   /// и опытов держат поток тепловизора заранее, поэтому кадр приходит сразу.
   Future<_LivenessCheck> _checkLiveness() async {
     final sw = Stopwatch()..start();
-    if (camera.isActive) await _releaseCamera();
     startPreview();
     try {
       final capture = await captureAndAnalyze();
@@ -823,7 +875,6 @@ class VaultController extends ChangeNotifier {
     bio.clearMemory();
     experiments.clearMemory();
     lastFrame = null;
-    pictures.value = null;
     lastFaceFeatures = null;
     lastFaceAnalysis = null;
     lastMatch = null;
@@ -845,6 +896,18 @@ class VaultController extends ChangeNotifier {
     await vault.writeJson('settings', settings.toJson());
     await vault.setDemoModeHint(settings.demoMode);
     notifyListeners();
+  }
+
+  Future<void> setDemoMode(bool enabled) async {
+    if (enabled == demoMode) return;
+    settings.demoMode = enabled;
+    if (enabled) {
+      _closeThermal();
+      if (_cameraViewers > 0) await _resumeCamera();
+    } else {
+      await _releaseCamera();
+    }
+    await saveSettings();
   }
 
   // --- Действия с файлами и хранилищем ---

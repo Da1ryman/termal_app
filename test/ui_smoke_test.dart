@@ -100,6 +100,20 @@ void main() {
     await pump(tester, const LockPage(), c);
 
     expect(find.text('Войти'), findsOneWidget);
+    final thermal = find.byKey(const ValueKey('Тепловизор'));
+    final visible = find.byKey(const ValueKey('Обычная камера'));
+    final large = tester.getRect(thermal);
+    final small = tester.getRect(visible);
+    expect(large.contains(small.center), isTrue);
+    expect(large.width, greaterThan(small.width));
+    await tester.tap(visible);
+    await tester.pump();
+    expect(tester.getRect(visible), large);
+    expect(tester.getRect(thermal), small);
+    await tester.tap(thermal);
+    await tester.pump();
+    expect(tester.getRect(thermal), large);
+    expect(c.previewActive, isTrue);
     expect(find.text('Сбросить профиль'), findsOneWidget);
   });
 

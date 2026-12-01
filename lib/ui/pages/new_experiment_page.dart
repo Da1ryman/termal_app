@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../app/vault_controller.dart';
 import '../../core/theme.dart';
 import '../../data/models/experiment.dart';
+import '../widgets/auth_viewfinder.dart';
 import '../widgets/camera_viewfinder.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/gradient_button.dart';
@@ -122,11 +123,7 @@ class _NewExperimentPageState extends State<NewExperimentPage> {
               highlighted: enough,
               child: Column(
                 children: [
-                  CameraViewfinder(
-                    controller: controller.camera.controller,
-                    observations: controller.observations,
-                    placeholder: CameraPlaceholder(error: controller.cameraError),
-                  ),
+                  AuthViewfinder(controller: controller),
                   const SizedBox(height: 12),
                   FaceHint(observations: controller.observations),
                   const SizedBox(height: 14),

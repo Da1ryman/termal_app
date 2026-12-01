@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/vault_controller.dart';
 import '../../core/theme.dart';
+import '../widgets/auth_viewfinder.dart';
 import '../widgets/camera_viewfinder.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/gradient_button.dart';
@@ -74,11 +75,7 @@ class _FaceSamplePageState extends State<FaceSamplePage> {
           children: [
             GlassCard(
               padding: const EdgeInsets.all(12),
-              child: CameraViewfinder(
-                controller: controller.camera.controller,
-                observations: controller.observations,
-                placeholder: CameraPlaceholder(error: controller.cameraError),
-              ),
+              child: AuthViewfinder(controller: controller),
             ),
             const SizedBox(height: 12),
             FaceHint(observations: controller.observations),

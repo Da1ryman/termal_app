@@ -27,10 +27,10 @@ class FaceObservation {
   });
 
   factory FaceObservation.none(String reason) => FaceObservation(
-        faceFound: false,
-        timestamp: DateTime.now(),
-        failureReason: reason,
-      );
+    faceFound: false,
+    timestamp: DateTime.now(),
+    failureReason: reason,
+  );
 
   final bool faceFound;
   final DateTime timestamp;
@@ -84,14 +84,14 @@ class FaceIdentityService {
   bool get isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   FaceDetector get _faceDetector => _detector ??= FaceDetector(
-        options: FaceDetectorOptions(
-          enableContours: true,
-          enableLandmarks: false,
-          enableClassification: false,
-          performanceMode: FaceDetectorMode.accurate,
-          minFaceSize: 0.15,
-        ),
-      );
+    options: FaceDetectorOptions(
+      enableContours: true,
+      enableLandmarks: false,
+      enableClassification: false,
+      performanceMode: FaceDetectorMode.accurate,
+      minFaceSize: 0.15,
+    ),
+  );
 
   /// Анализ кадра видеопотока. Возвращает `null`, если предыдущий кадр
   /// ещё в обработке — такой кадр просто пропускается.
@@ -106,37 +106,81 @@ class FaceIdentityService {
       if (input == null) {
         return FaceObservation.none('Формат кадра камеры не поддерживается');
       }
-      final faces = await _faceDetector.processImage(input);
-      if (faces.isEmpty) return FaceObservation.none('Лицо не найдено');
-
-      faces.sort((a, b) => (b.boundingBox.width * b.boundingBox.height)
-          .compareTo(a.boundingBox.width * a.boundingBox.height));
-      final face = faces.first;
-      final size = _uprightSize(image, camera);
-      final points = keyPoints(face);
-
-      return FaceObservation(
-        faceFound: true,
-        timestamp: DateTime.now(),
-        box: face.boundingBox,
-        imageSize: size,
-        contour: [
-          for (final c in face.contours.values)
-            if (c != null)
-              for (final p in c.points) Offset(p.x.toDouble(), p.y.toDouble()),
-        ],
-        yaw: face.headEulerAngleY ?? 0,
-        pitch: face.headEulerAngleX ?? 0,
-        roll: face.headEulerAngleZ ?? 0,
-        descriptor: points == null ? null : FaceGeometry.descriptor(points),
-        faceSize: size.width == 0 ? 0 : face.boundingBox.width / size.width,
-      );
+      return await _detect(input, _uprightSize(image, camera));
     } catch (e) {
       AppLogger.err('FACE_ML', 'Ошибка анализа кадра', e);
       return FaceObservation.none('Ошибка анализа кадра: $e');
     } finally {
       _busy = false;
     }
+  }
+
+  Future<FaceObservation?> processVisualJpeg(Uint8List jpeg) async {
+    if (_busy) return null;
+    _busy = true;
+    try {
+      final codec = await instantiateImageCodec(jpeg);
+      try {
+        final image = (await codec.getNextFrame()).image;
+        try {
+          final pixels = await image.toByteData(
+            format: ImageByteFormat.rawRgba,
+          );
+          if (pixels == null) return null;
+          final input = InputImage.fromBitmap(
+            bitmap: pixels.buffer.asUint8List(
+              pixels.offsetInBytes,
+              pixels.lengthInBytes,
+            ),
+            width: image.width,
+            height: image.height,
+          );
+          return await _detect(
+            input,
+            Size(image.width.toDouble(), image.height.toDouble()),
+          );
+        } finally {
+          image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } catch (e) {
+      AppLogger.err('FACE_ML', 'Ошибка анализа оптического кадра FLIR', e);
+      return null;
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<FaceObservation> _detect(InputImage input, Size size) async {
+    final faces = await _faceDetector.processImage(input);
+    if (faces.isEmpty) return FaceObservation.none('Лицо не найдено');
+
+    faces.sort(
+      (a, b) => (b.boundingBox.width * b.boundingBox.height).compareTo(
+        a.boundingBox.width * a.boundingBox.height,
+      ),
+    );
+    final face = faces.first;
+    final points = keyPoints(face);
+
+    return FaceObservation(
+      faceFound: true,
+      timestamp: DateTime.now(),
+      box: face.boundingBox,
+      imageSize: size,
+      contour: [
+        for (final c in face.contours.values)
+          if (c != null)
+            for (final p in c.points) Offset(p.x.toDouble(), p.y.toDouble()),
+      ],
+      yaw: face.headEulerAngleY ?? 0,
+      pitch: face.headEulerAngleX ?? 0,
+      roll: face.headEulerAngleZ ?? 0,
+      descriptor: points == null ? null : FaceGeometry.descriptor(points),
+      faceSize: size.width == 0 ? 0 : face.boundingBox.width / size.width,
+    );
   }
 
   /// Ключевые точки [FaceGeometry.names] из контуров ML Kit.
@@ -148,10 +192,13 @@ class FaceIdentityService {
       return null;
     }
     Offset center(List<Point<int>> points) {
-      final sum = points.fold<Offset>(Offset.zero, (sum, p) =>
-          sum + Offset(p.x.toDouble(), p.y.toDouble()));
+      final sum = points.fold<Offset>(
+        Offset.zero,
+        (sum, p) => sum + Offset(p.x.toDouble(), p.y.toDouble()),
+      );
       return sum / points.length.toDouble();
     }
+
     var axis = center(right) - center(left);
     if (axis.distance < 1) return null;
     if (axis.dx < 0) axis = -axis;
@@ -242,7 +289,9 @@ class FaceIdentityService {
   /// Кадр CameraX -> вход ML Kit. Телефон держат вертикально, поэтому
   /// поворот определяется только ориентацией сенсора.
   InputImage? _toInputImage(CameraImage image, CameraDescription camera) {
-    final rotation = InputImageRotationValue.fromRawValue(camera.sensorOrientation);
+    final rotation = InputImageRotationValue.fromRawValue(
+      camera.sensorOrientation,
+    );
     final raw = image.format.raw;
     final format = raw is int ? InputImageFormatValue.fromRawValue(raw) : null;
     if (rotation == null || format == null) return null;

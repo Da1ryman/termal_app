@@ -113,6 +113,7 @@ class _LockPageState extends State<LockPage> with SingleTickerProviderStateMixin
     if (!_busy) return 'Войти';
     return switch (stage) {
       AuthStage.identifying => 'Идентификация…',
+      AuthStage.dual => 'Проверяем живость и лицо…',
       AuthStage.liveness => 'Проверка живости…',
       AuthStage.idle => 'Вход…',
     };

@@ -1022,10 +1022,7 @@ class _SecurityTabState extends State<_SecurityTab> {
                 subtitle: 'Синтетические термограммы, когда сенсор недоступен. '
                     'Профиль, снятый в демо-режиме, работает только в нём',
                 value: settings.demoMode,
-                onChanged: (v) {
-                  settings.demoMode = v;
-                  controller.saveSettings();
-                },
+                onChanged: controller.setDemoMode,
               ),
             ],
           ),

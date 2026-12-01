@@ -424,12 +424,75 @@ class MainActivity : FlutterActivity() {
 
     /// Буферы видоискателя переиспользуются от кадра к кадру: при ~10 к/с
     /// новые Bitmap на каждый кадр заметно нагружают сборщик мусора.
-    private var previewFull: android.graphics.Bitmap? = null
-    private var previewSmall: android.graphics.Bitmap? = null
-    private var previewCanvas: android.graphics.Canvas? = null
-    private val previewPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-    private val previewRect = android.graphics.Rect()
-    private val previewJpeg = java.io.ByteArrayOutputStream(32 * 1024)
+    private class PreviewEncoder {
+        private var previewFull: android.graphics.Bitmap? = null
+        private var previewSmall: android.graphics.Bitmap? = null
+        private var previewCanvas: android.graphics.Canvas? = null
+        private val previewPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        private val previewRect = android.graphics.Rect()
+        private val previewJpeg = java.io.ByteArrayOutputStream(32 * 1024)
+        private var colors = IntArray(0)
+
+        private fun copyPixels(buf: com.flir.thermalsdk.image.JavaImageBuffer, target: android.graphics.Bitmap) {
+            val rgba = buf.format == com.flir.thermalsdk.image.ImageBuffer.Format.RGBA_8888
+            val channels = if (rgba) 4 else 3
+            val stride = maxOf(buf.stride, buf.width * channels)
+            val bytes = buf.pixelBuffer
+            if (rgba && stride == target.rowBytes) {
+                target.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
+                return
+            }
+            // Оптический модуль также может вернуть BGR с выравниванием строк.
+            val size = buf.width * buf.height
+            if (colors.size != size) colors = IntArray(size)
+            var dst = 0
+            for (y in 0 until buf.height) {
+                var src = y * stride
+                repeat(buf.width) {
+                    val first = bytes[src].toInt() and 255
+                    val green = bytes[src + 1].toInt() and 255
+                    val third = bytes[src + 2].toInt() and 255
+                    colors[dst++] = if (rgba) android.graphics.Color.rgb(first, green, third)
+                        else android.graphics.Color.rgb(third, green, first)
+                    src += channels
+                }
+            }
+            target.setPixels(colors, 0, buf.width, 0, 0, buf.width, buf.height)
+        }
+
+        fun encode(buf: com.flir.thermalsdk.image.JavaImageBuffer): EncodedPreview? {
+            return runCatching {
+                if (buf.width <= 0 || buf.height <= 0) return null
+                var full = previewFull
+                if (full == null || full.width != buf.width || full.height != buf.height) {
+                    full?.recycle()
+                    full = android.graphics.Bitmap.createBitmap(buf.width, buf.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    previewFull = full
+                }
+                copyPixels(buf, full!!)
+                val outW = minOf(buf.width, PREVIEW_MAX_WIDTH)
+                val outH = maxOf(1, (buf.height.toLong() * outW / buf.width).toInt())
+                var output = full
+                if (outW != buf.width) {
+                    var small = previewSmall
+                    if (small == null || small.width != outW || small.height != outH) {
+                        small?.recycle()
+                        small = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+                        previewSmall = small
+                        previewCanvas = android.graphics.Canvas(small)
+                    }
+                    previewRect.set(0, 0, outW, outH)
+                    previewCanvas!!.drawBitmap(full, null, previewRect, previewPaint)
+                    output = small!!
+                }
+                previewJpeg.reset()
+                if (!output.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, previewJpeg)) return null
+                EncodedPreview(previewJpeg.toByteArray(), outW, outH)
+            }.getOrNull()
+        }
+    }
+    private val thermalEncoder = PreviewEncoder()
+    private val visualEncoder = PreviewEncoder()
 
     /// Первые секунды после подключения раз в секунду показываем разброс
     /// температур: по нему видно, ожила ли радиометрия после затвора.
@@ -479,6 +542,7 @@ class MainActivity : FlutterActivity() {
     private val streamListener = ThermalImageStreamListener {
         var values: FloatArray? = null
         var picture: ByteArray? = null
+        var visual: EncodedPreview? = null
         var pictureW = 0
         var pictureH = 0
         var width = 0
@@ -515,11 +579,12 @@ class MainActivity : FlutterActivity() {
                     height = thermalImage.height
 
                     if (wantPicture) {
-                        val encoded = encodePreview(thermalImage)
+                        val encoded = thermalImage.image?.let(thermalEncoder::encode)
                         if (encoded != null) {
                             picture = encoded.bytes
                             pictureW = encoded.width
                             pictureH = encoded.height
+                            visual = runCatching { thermalImage.photo?.let(visualEncoder::encode) }.getOrNull()
                         }
                     }
 
@@ -552,7 +617,7 @@ class MainActivity : FlutterActivity() {
         if (pic == null && temps == null && error == null) return@ThermalImageStreamListener
         mainHandler.post {
             if (pic != null || temps != null) {
-                deliverFrame(temps, hasTemperatures, width, height, pic, pw, ph)
+                deliverFrame(temps, hasTemperatures, width, height, pic, pw, ph, visual)
             } else if (error != null) {
                 failSession(
                     "PROCESS_ERROR", error.localizedMessage ?: "$error", error.stackTraceToString()
@@ -563,49 +628,6 @@ class MainActivity : FlutterActivity() {
 
     private class EncodedPreview(val bytes: ByteArray, val width: Int, val height: Int)
 
-    /// Готовый цветной кадр SDK -> уменьшенный JPEG для видоискателя.
-    /// Зовётся только с потока SDK, поэтому буферы ни с кем не делятся.
-    private fun encodePreview(image: com.flir.thermalsdk.image.ThermalImage): EncodedPreview? {
-        return runCatching {
-            val buf = image.image ?: return null
-            var full = previewFull
-            if (full == null || full.width != buf.width || full.height != buf.height) {
-                full?.recycle()
-                full = android.graphics.Bitmap.createBitmap(
-                    buf.width, buf.height, android.graphics.Bitmap.Config.ARGB_8888
-                )
-                previewFull = full
-            }
-            full!!.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(buf.pixelBuffer))
-            val ratio = PREVIEW_MAX_WIDTH.toFloat() / buf.width
-            val outW: Int
-            val outH: Int
-            val small: android.graphics.Bitmap
-            if (ratio >= 1f) {
-                outW = buf.width
-                outH = buf.height
-                small = full
-            } else {
-                outW = PREVIEW_MAX_WIDTH
-                outH = (buf.height * ratio).toInt().coerceAtLeast(1)
-                var scaled = previewSmall
-                if (scaled == null || scaled.width != outW || scaled.height != outH) {
-                    scaled?.recycle()
-                    scaled = android.graphics.Bitmap.createBitmap(
-                        outW, outH, android.graphics.Bitmap.Config.ARGB_8888
-                    )
-                    previewSmall = scaled
-                    previewCanvas = android.graphics.Canvas(scaled)
-                }
-                previewRect.set(0, 0, outW, outH)
-                previewCanvas!!.drawBitmap(full, null, previewRect, previewPaint)
-                small = scaled!!
-            }
-            previewJpeg.reset()
-            small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, previewJpeg)
-            EncodedPreview(previewJpeg.toByteArray(), outW, outH)
-        }.onFailure { Log.e(TAG, "Не удалось подготовить кадр видоискателя", it) }.getOrNull()
-    }
 
     /// Без калибровки затвором (NUC) Lepton отдаёт кадр, у которого все
     /// пиксели ниже диапазона — статистика показывает underflow, а картинка
@@ -726,7 +748,8 @@ class MainActivity : FlutterActivity() {
         height: Int,
         picture: ByteArray?,
         pictureW: Int,
-        pictureH: Int
+        pictureH: Int,
+        visual: EncodedPreview?
     ) {
         if (sessionState != SessionState.LIVE) {
             sessionState = SessionState.LIVE
@@ -763,6 +786,7 @@ class MainActivity : FlutterActivity() {
                     "width" to pictureW,
                     "height" to pictureH,
                     "bytes" to picture,
+                    "visualBytes" to visual?.bytes,
                     "hasTemperatures" to hasTemperatures
                 )
             )

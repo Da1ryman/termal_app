@@ -5,6 +5,7 @@ import '../../app/vault_controller.dart';
 import '../../core/app_logger.dart';
 import '../../core/theme.dart';
 import '../widgets/aurora_background.dart';
+import '../widgets/auth_viewfinder.dart';
 import '../widgets/camera_viewfinder.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/gradient_button.dart';
@@ -126,12 +127,7 @@ class _EnrollPageState extends State<EnrollPage> {
                       highlighted: enough,
                       child: Column(
                         children: [
-                          CameraViewfinder(
-                            controller: controller.camera.controller,
-                            observations: controller.observations,
-                            placeholder:
-                                CameraPlaceholder(error: controller.cameraError),
-                          ),
+                          AuthViewfinder(controller: controller),
                           const SizedBox(height: 12),
                           FaceHint(observations: controller.observations),
                           const SizedBox(height: 14),
@@ -295,10 +291,7 @@ class _DemoSwitch extends StatelessWidget {
           ),
           Switch(
             value: controller.settings.demoMode,
-            onChanged: (v) {
-              controller.settings.demoMode = v;
-              controller.saveSettings();
-            },
+            onChanged: controller.setDemoMode,
           ),
         ],
       ),
