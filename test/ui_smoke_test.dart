@@ -11,6 +11,9 @@ import 'package:thermal_app/core/theme.dart';
 import 'package:thermal_app/ui/pages/enroll_page.dart';
 import 'package:thermal_app/ui/pages/home_shell.dart';
 import 'package:thermal_app/ui/pages/lock_page.dart';
+import 'package:thermal_app/data/models/experiment.dart';
+import 'package:thermal_app/ui/pages/experiment_page.dart';
+import 'package:thermal_app/ui/pages/new_experiment_page.dart';
 
 class _TempPathProvider extends PathProviderPlatform with MockPlatformInterfaceMixin {
   _TempPathProvider(this.dir);
@@ -85,23 +88,33 @@ void main() {
     await pump(tester, const EnrollPage(), c);
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Тепловой профиль'), findsOneWidget);
+    expect(find.text('Профиль лица'), findsOneWidget);
     expect(find.text('Снять эталон'), findsOneWidget);
-    // Пароля на экране быть не должно.
-    expect(find.text('Мастер-пароль'), findsNothing);
-    expect(find.byType(TextField), findsNothing);
   });
 
-  testWidgets('экран входа предлагает только термограмму', (tester) async {
+  testWidgets('экран входа предлагает вход по лицу', (tester) async {
     final c = await prepare(tester, createVault: true);
     c.vault.lock();
     c.state = AppLockState.locked;
 
     await pump(tester, const LockPage(), c);
 
-    expect(find.text('Войти по термограмме'), findsOneWidget);
-    expect(find.text('Мастер-пароль'), findsNothing);
-    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Войти'), findsOneWidget);
+    final thermal = find.byKey(const ValueKey('Тепловизор'));
+    final visible = find.byKey(const ValueKey('Обычная камера'));
+    final large = tester.getRect(thermal);
+    final small = tester.getRect(visible);
+    expect(large.contains(small.center), isTrue);
+    expect(large.width, greaterThan(small.width));
+    await tester.tap(visible);
+    await tester.pump();
+    expect(tester.getRect(visible), large);
+    expect(tester.getRect(thermal), small);
+    await tester.tap(thermal);
+    await tester.pump();
+    expect(tester.getRect(thermal), large);
+    expect(c.previewActive, isTrue);
+    expect(find.text('Сбросить профиль'), findsOneWidget);
   });
 
   testWidgets('разделы приложения открываются на пустом хранилище',
@@ -112,8 +125,9 @@ void main() {
 
     await pump(tester, const HomeShell(), c);
 
-    expect(find.text('Термограф'), findsWidgets);
-    expect(find.text('Сделать тепловой снимок'), findsOneWidget);
+    // Первая вкладка — история опытов.
+    expect(find.text('Новый опыт'), findsOneWidget);
+    expect(find.textContaining('Опытов пока нет'), findsOneWidget);
 
     await tester.tap(find.text('Файлы'));
     await tester.pump(const Duration(milliseconds: 400));
@@ -134,26 +148,32 @@ void main() {
 
     await tester.tap(find.text('Защита'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Только термограмма'), findsOneWidget);
+    expect(find.text('Лицо + термограмма'), findsOneWidget);
 
-    // Раздел совмещения лежит ниже — прокручиваем, заодно проверяя вёрстку.
-    await tester.drag(find.text('Только термограмма'), const Offset(0, -420));
+    // Раздел камер лежит ниже — прокручиваем, заодно проверяя вёрстку.
+    await tester.drag(find.text('Лицо + термограмма'), const Offset(0, -420));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Совмещать с камерой'), findsOneWidget);
+    expect(find.text('Камера видимого диапазона'), findsOneWidget);
   });
 
-  testWidgets('снятый кадр показывается с параметрами', (tester) async {
+  testWidgets('опыт: создание и страница попыток собираются', (tester) async {
     final c = await prepare(tester, createVault: true);
     c.state = AppLockState.unlocked;
     c.sessionStarted = DateTime.now();
-    c.settings.demoMode = true;
-    c.lastFrame = c.thermal.demoFrame();
 
-    await pump(tester, const HomeShell(), c);
-    await tester.pump(const Duration(milliseconds: 600));
+    await pump(tester, const NewExperimentPage(), c);
+    expect(find.text('Новый опыт'), findsOneWidget);
+    expect(find.text('Снять эталон'), findsOneWidget);
 
-    expect(find.text('Параметры кадра'.toUpperCase()), findsOneWidget);
-    expect(find.text('Разрешение'), findsOneWidget);
-    expect(find.text('160×120'), findsOneWidget);
+    late Experiment e;
+    await tester.runAsync(() async {
+      e = await c.createExperiment(name: 'участник 1');
+    });
+    expect(e.number, 1);
+
+    await pump(tester, ExperimentPage(number: e.number), c);
+    expect(find.text('Опыт № 1 · участник 1'), findsOneWidget);
+    expect(find.text('Сделать попытку'), findsOneWidget);
+    expect(find.text('Добавить эталон'), findsOneWidget);
   });
 }

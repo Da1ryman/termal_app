@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui';
 
 /// Тепловая палитра: набор опорных цветов, между которыми
@@ -26,6 +27,27 @@ class ThermalPalette {
             ((c.g * 255).round() << 8) |
             (c.r * 255).round();
       });
+
+  static final Map<String, Uint32List> _luts = {};
+
+  /// Таблица на 256 цветов — строится один раз на палитру.
+  Uint32List get lut256 => _luts[name] ??= Uint32List.fromList(lut());
+
+  /// Первые [count] температур -> пиксели rgba8888 для
+  /// `ui.decodeImageFromPixels`.
+  Uint32List colorize(Float32List data, int count, double minTemp, double span) {
+    final table = lut256;
+    final pixels = Uint32List(count);
+    final n = count < data.length ? count : data.length;
+    final scale = 255 / span;
+    for (var i = 0; i < n; i++) {
+      final v = (data[i] - minTemp) * scale;
+      // То же, что round(clamp(norm, 0, 1) * 255), без вызовов на пиксель.
+      final idx = v.isNaN || v <= 0 ? 0 : (v >= 255 ? 255 : (v + 0.5).toInt());
+      pixels[i] = table[idx];
+    }
+    return pixels;
+  }
 
   static const List<ThermalPalette> all = [
     ThermalPalette('Ironbow', [

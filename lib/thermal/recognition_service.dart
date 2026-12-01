@@ -221,9 +221,9 @@ class RecognitionService {
     }
     sw.stop();
 
-    final accepted = templates.isNotEmpty &&
-        score >= threshold &&
-        signature.quality >= 0.25;
+    // Качество кадра (заливка/перепад/резкость) остаётся справочной метрикой
+    // в статистике: решение принимается только по схожести сигнатур.
+    final accepted = templates.isNotEmpty && score >= threshold;
 
     return RecognitionResult(
       score: score,

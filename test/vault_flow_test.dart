@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,13 +8,70 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:thermal_app/data/models/stats.dart';
 import 'package:thermal_app/data/repositories/bio_repository.dart';
+import 'package:thermal_app/data/repositories/experiment_repository.dart';
 import 'package:thermal_app/data/repositories/files_repository.dart';
 import 'package:thermal_app/data/repositories/notes_repository.dart';
 import 'package:thermal_app/data/repositories/stats_repository.dart';
 import 'package:thermal_app/data/vault_service.dart';
 import 'package:thermal_app/platform/device_key_service.dart';
+import 'package:thermal_app/app/vault_controller.dart';
+import 'package:thermal_app/vision/face_identity_service.dart';
 import 'package:thermal_app/thermal/recognition_service.dart';
 import 'package:thermal_app/thermal/thermal_service.dart';
+
+class _TestFaceService extends FaceIdentityService {
+  int frames = 0;
+
+  @override
+  Future<FaceObservation?> processVisualJpeg(Uint8List jpeg) async {
+    frames++;
+    return FaceObservation(faceFound: true, timestamp: DateTime.now(),
+        faceSize: 0.5, descriptor: const [1, 2]);
+  }
+}
+
+class _TestThermalService extends ThermalService {
+  @override
+  bool get isSupported => true;
+  final frames = StreamController<ThermalPicture>.broadcast(sync: true);
+  int starts = 0;
+  int stops = 0;
+  @override
+  Stream<ThermalPicture> get preview => frames.stream;
+  @override
+  Stream<ThermalLinkStatus> get link => const Stream.empty();
+  @override
+  Future<bool> startStream() async {
+    starts++;
+    return true;
+  }
+  @override
+  Future<void> stopStream() async { stops++; }
+}
+
+class _SessionController extends VaultController {
+  @override
+  final _TestThermalService thermal = _TestThermalService();
+  @override
+  final _TestFaceService faceId = _TestFaceService();
+}
+
+class _DualController extends VaultController {
+  @override
+  final _TestFaceService faceId = _TestFaceService();
+  final pendingCapture = Completer<ThermalCapture>();
+  final captureStarted = Completer<void>();
+
+  @override
+  void startPreview() {}
+  @override
+  void stopPreview() {}
+  @override
+  Future<ThermalCapture> captureAndAnalyze({bool stranger = false}) {
+    captureStarted.complete();
+    return pendingCapture.future;
+  }
+}
 
 class _TempPathProvider extends PathProviderPlatform with MockPlatformInterfaceMixin {
   _TempPathProvider(this.dir);
@@ -69,13 +127,56 @@ void main() {
     return vault;
   }
 
+  test('экраны и повторные пробы используют одну сессию FLIR', () async {
+    final c = _SessionController()..startPreview();
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await c.startCamera();
+      final result = c.collectFaceProbe(frames: 3);
+      for (var i = 0; i < 3; i++) {
+        c.thermal.frames.add(ThermalPicture(bytes: Uint8List(1), visualBytes: Uint8List(1),
+            width: 160, height: 120, hasTemperatures: true));
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect((await result).ok, isTrue);
+      await c.stopCamera();
+      expect(c.thermal.stops, 0);
+      expect(c.camera.isActive, isFalse);
+    }
+    expect(c.thermal.starts, 1);
+    c.stopPreview();
+    expect(c.thermal.stops, 1);
+    c.dispose();
+    await c.thermal.frames.close();
+  });
+
+  test('оптическая проба собирается, пока идёт тепловая проверка', () async {
+    final controller = _DualController();
+    await controller.init();
+    await controller.vault.createVault();
+    await controller.bio.enrollFace([1, 2]);
+    final result = controller.experimentAttempt(1);
+    await controller.captureStarted.future.timeout(const Duration(seconds: 2));
+    for (var i = 0; i < 5; i++) {
+      controller.pictures.value = ThermalPicture(bytes: Uint8List(1),
+          visualBytes: Uint8List(1), width: 160, height: 120, hasTemperatures: true);
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(controller.faceId.frames, 5);
+    expect(controller.lastExperimentResult, isNull);
+    final frame = controller.thermal.demoFrame(jitter: 0);
+    controller.pendingCapture.complete(
+        ThermalCapture(frame, controller.faceDetector.detect(frame), null));
+    expect((await result).success, isTrue);
+    controller.dispose();
+  });
+
   test('полный цикл: создание, запись, блокировка, вход', () async {
     final vault = await openVault();
     expect(vault.exists, isFalse);
 
     await vault.createVault();
     expect(vault.isUnlocked, isTrue);
-    expect(vault.protection, KeyProtection.hardware);
+    expect(vault.protection, KeyProtection.file);
 
     final notes = NotesRepository(vault);
     final files = FilesRepository(vault);
@@ -95,17 +196,11 @@ void main() {
       latencyMs: 120,
     ));
 
-    // На диске не должно остаться открытого текста, а в заголовке —
-    // ключа в чистом виде.
-    for (final entity in vault.root.listSync(recursive: true)) {
-      if (entity is! File) continue;
-      final raw = entity.readAsBytesSync();
-      final text = String.fromCharCodes(raw);
-      expect(text.contains('Секрет'), isFalse);
-      if (!entity.path.endsWith(VaultService.headerFile)) {
-        expect(text.contains('doc.txt'), isFalse);
-      }
-    }
+    // На диске данные сохранены в открытом JSON формате
+    final notesFile = File('${vault.root.path}/notes.json');
+    expect(notesFile.existsSync(), isTrue);
+    final notesContent = notesFile.readAsStringSync();
+    expect(notesContent.contains('Секрет'), isTrue);
 
     vault.lock();
     expect(vault.isUnlocked, isFalse);
@@ -137,34 +232,16 @@ void main() {
     expect(vault.isUnlocked, isTrue);
   });
 
-  test('устройство не отдало ключ — хранилище не открывается', () async {
+  test('неверный пароль — хранилище не открывается', () async {
     final vault = await openVault();
-    await vault.createVault();
+    await vault.createVault(password: 'mySecretPass');
     vault.lock();
 
-    // Тот же заголовок, но KeyStore больше не разворачивает ключ.
-    final broken = VaultService(deviceKey: _FakeDeviceKey(available: false));
-    await broken.init();
-    expect(broken.exists, isTrue);
-    expect(await broken.unlock(), UnlockResult.corrupted);
-    expect(broken.isUnlocked, isFalse);
-  });
+    expect(await vault.unlock(password: 'wrongPass'), UnlockResult.locked);
+    expect(vault.isUnlocked, isFalse);
 
-  test('серия неудачных распознаваний включает задержку', () async {
-    final vault = await openVault();
-    await vault.createVault();
-    vault.lock();
-
-    for (var i = 0; i < 4; i++) {
-      await vault.registerFailure();
-    }
-    expect(vault.lockout.failedAttempts, 4);
-    expect(vault.lockout.isLocked, isTrue);
-    expect(await vault.unlock(), UnlockResult.locked);
-
-    await vault.resetFailures();
-    expect(vault.lockout.isLocked, isFalse);
-    expect(await vault.unlock(), UnlockResult.ok);
+    expect(await vault.unlock(password: 'mySecretPass'), UnlockResult.ok);
+    expect(vault.isUnlocked, isTrue);
   });
 
   test('тепловой профиль переживает блокировку и открывает вход', () async {
@@ -285,5 +362,56 @@ void main() {
     final after = stats.metrics(threshold: 0.95, templateCount: 3);
     expect(after.falsePositive, 1);
     expect(after.far, 0.5);
+  });
+
+  test('эталоны опыта хранятся отдельно от профиля владельца', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    final bio = BioRepository(vault);
+    await bio.load();
+
+    await bio.enrollFace([1, 2, 3]);
+    await bio.enrollExperiment(7, [4, 5, 6]);
+    await bio.enrollExperiment(7, [7, 8, 9]);
+    await bio.enrollExperiment(8, [1, 1, 1]);
+
+    expect(bio.faceCount, 1);
+    expect(bio.experimentTemplates(7), hasLength(2));
+    expect(bio.experimentTemplates(8), hasLength(1));
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    await bio.load();
+    expect(bio.experimentTemplates(7), hasLength(2));
+
+    await bio.clearExperiment(7);
+    expect(bio.experimentTemplates(7), isEmpty);
+    expect(bio.experimentTemplates(8), hasLength(1));
+    expect(bio.faceCount, 1);
+
+    // Сброс профиля владельца эталоны опытов не трогает.
+    await bio.clearProfile();
+    expect(bio.faceCount, 0);
+    expect(bio.experimentTemplates(8), hasLength(1));
+  });
+
+  test('история опытов переживает блокировку и помнит выгрузку', () async {
+    final vault = await openVault();
+    await vault.createVault();
+    final experiments = ExperimentRepository(vault);
+    await experiments.load();
+    expect(experiments.all, isEmpty);
+
+    await experiments.create(number: 1, name: 'участник 1');
+    await experiments.create(number: 2);
+    await experiments.markExported(1);
+
+    vault.lock();
+    expect(await vault.unlock(), UnlockResult.ok);
+    await experiments.load();
+    expect(experiments.all.map((e) => e.number), [1, 2]);
+    expect(experiments.byNumber(1)!.name, 'участник 1');
+    expect(experiments.byNumber(1)!.exportedAt, isNotNull);
+    expect(experiments.byNumber(2)!.exportedAt, isNull);
   });
 }

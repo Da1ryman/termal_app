@@ -3,15 +3,56 @@ import 'dart:typed_data';
 
 /// Один радиометрический кадр: температура каждого пикселя в °C.
 class ThermalFrame {
-  ThermalFrame({
+  factory ThermalFrame({
+    required Float32List data,
+    required int width,
+    required int height,
+    required DateTime capturedAt,
+    String source = 'sensor',
+  }) {
+    // Минимум, максимум, их положение и среднее — за один проход по кадру.
+    var minIndex = 0;
+    var maxIndex = 0;
+    var sum = 0.0;
+    if (data.isNotEmpty) {
+      var mn = data[0];
+      var mx = mn;
+      for (var i = 0; i < data.length; i++) {
+        final v = data[i];
+        if (v < mn) {
+          mn = v;
+          minIndex = i;
+        }
+        if (v > mx) {
+          mx = v;
+          maxIndex = i;
+        }
+        sum += v;
+      }
+    }
+    return ThermalFrame._(
+      data: data,
+      width: width,
+      height: height,
+      capturedAt: capturedAt,
+      source: source,
+      minIndex: minIndex,
+      maxIndex: maxIndex,
+      avgTemp: data.isEmpty ? 0 : sum / data.length,
+    );
+  }
+
+  ThermalFrame._({
     required this.data,
     required this.width,
     required this.height,
     required this.capturedAt,
-    this.source = 'sensor',
-  })  : minTemp = _min(data),
-        maxTemp = _max(data),
-        avgTemp = _avg(data);
+    required this.source,
+    required this.minIndex,
+    required this.maxIndex,
+    required this.avgTemp,
+  })  : minTemp = data.isEmpty ? 0 : data[minIndex],
+        maxTemp = data.isEmpty ? 0 : data[maxIndex];
 
   final Float32List data;
   final int width;
@@ -23,6 +64,10 @@ class ThermalFrame {
   final double maxTemp;
   final double avgTemp;
 
+  /// Индексы самого холодного и самого горячего пикселя (первые по порядку).
+  final int minIndex;
+  final int maxIndex;
+
   double get span => (maxTemp - minTemp).abs() < 1e-6 ? 1 : maxTemp - minTemp;
 
   int get pixelCount => data.length;
@@ -33,13 +78,17 @@ class ThermalFrame {
     return data[yi * width + xi];
   }
 
-  /// Медиана — устойчивая оценка фона сцены.
-  double get medianTemp {
-    final copy = Float32List.fromList(data)..sort();
-    return copy[copy.length ~/ 2];
-  }
+  /// Медиана — устойчивая оценка фона сцены. Считается один раз
+  /// (её спрашивают и детектор, и журнал попыток) выбором за O(n),
+  /// без полной сортировки кадра.
+  late final double medianTemp = _select(data, data.length ~/ 2);
 
-  double get stdDev {
+  /// Верхний процентиль для сегментации при выбросах горячих пикселей.
+  late final double warmPercentile = _select(data, (data.length * 0.99).floor());
+
+  late final double stdDev = _stdDev();
+
+  double _stdDev() {
     if (data.length < 2) return 0;
     var sum = 0.0;
     for (final v in data) {
@@ -47,6 +96,41 @@ class ThermalFrame {
       sum += d * d;
     }
     return sqrt(sum / (data.length - 1));
+  }
+
+  static double _select(Float32List data, int k) {
+    if (data.isEmpty) return 0;
+    final a = Float32List.fromList(data);
+    var lo = 0;
+    var hi = a.length - 1;
+    while (lo < hi) {
+      final pivot = a[(lo + hi) >> 1];
+      var i = lo;
+      var j = hi;
+      while (i <= j) {
+        while (a[i] < pivot) {
+          i++;
+        }
+        while (a[j] > pivot) {
+          j--;
+        }
+        if (i <= j) {
+          final t = a[i];
+          a[i] = a[j];
+          a[j] = t;
+          i++;
+          j--;
+        }
+      }
+      if (k <= j) {
+        hi = j;
+      } else if (k >= i) {
+        lo = i;
+      } else {
+        break;
+      }
+    }
+    return a[k];
   }
 
   /// Собирает кадр из плоского списка, пришедшего из нативного слоя.
@@ -142,10 +226,12 @@ class ThermalFrame {
     final end = headerBytes + pixelBytes;
     if (bytes.length < end) return null;
 
-    final payload = bytes.sublist(headerBytes, end);
-    final floats = Float32List.sublistView(payload);
+    // Одно копирование прямо в выровненный буфер: смещение пикселей
+    // в исходном массиве может быть не кратно 4.
+    final floats = Float32List(width * height);
+    floats.buffer.asUint8List().setRange(0, pixelBytes, bytes, headerBytes);
     return ThermalFrame(
-      data: Float32List.fromList(floats),
+      data: floats,
       width: width,
       height: height,
       capturedAt: DateTime.fromMillisecondsSinceEpoch(ts),
@@ -167,32 +253,5 @@ class ThermalFrame {
     final start = headerV2Bytes + width * height * 4;
     if (bytes.length < start + photoLength) return null;
     return bytes.sublist(start, start + photoLength);
-  }
-
-  static double _min(Float32List d) {
-    if (d.isEmpty) return 0;
-    var m = d[0];
-    for (final v in d) {
-      if (v < m) m = v;
-    }
-    return m;
-  }
-
-  static double _max(Float32List d) {
-    if (d.isEmpty) return 0;
-    var m = d[0];
-    for (final v in d) {
-      if (v > m) m = v;
-    }
-    return m;
-  }
-
-  static double _avg(Float32List d) {
-    if (d.isEmpty) return 0;
-    var s = 0.0;
-    for (final v in d) {
-      s += v;
-    }
-    return s / d.length;
   }
 }

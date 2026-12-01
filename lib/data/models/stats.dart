@@ -1,8 +1,9 @@
 import 'dart:math';
 
-/// Способ входа. `password` остался только для чтения старых журналов:
-/// текущая версия открывает хранилище исключительно распознаванием.
-enum AuthMethod { password, thermal }
+/// Способ входа. `password` и `thermal` остались для чтения старых журналов:
+/// текущая версия открывает хранилище двумя этапами — лицо по обычной
+/// камере, затем проверка живости по термограмме.
+enum AuthMethod { password, thermal, faceThermal }
 
 /// Событие входа (или попытки входа) в хранилище.
 class LoginEvent {
@@ -57,6 +58,7 @@ class RecognitionEvent {
     required this.ambient,
     required this.quality,
     this.label = RecognitionLabel.unknown,
+    this.experiment = 0,
   });
 
   final DateTime timestamp;
@@ -68,6 +70,9 @@ class RecognitionEvent {
   final double quality;
   final RecognitionLabel label;
 
+  /// Номер эксперимента, в котором сделана попытка (0 — до экспериментов).
+  final int experiment;
+
   RecognitionEvent relabel(RecognitionLabel newLabel) => RecognitionEvent(
         timestamp: timestamp,
         score: score,
@@ -77,6 +82,7 @@ class RecognitionEvent {
         ambient: ambient,
         quality: quality,
         label: newLabel,
+        experiment: experiment,
       );
 
   Map<String, dynamic> toJson() => {
@@ -88,6 +94,7 @@ class RecognitionEvent {
         'ambient': ambient,
         'quality': quality,
         'label': label.name,
+        'experiment': experiment,
       };
 
   factory RecognitionEvent.fromJson(Map<String, dynamic> json) =>
@@ -103,7 +110,277 @@ class RecognitionEvent {
           (l) => l.name == json['label'],
           orElse: () => RecognitionLabel.unknown,
         ),
+        experiment: json['experiment'] as int? ?? 0,
       );
+}
+
+/// Сценарий серии попыток: что на самом деле происходит перед камерой.
+/// Выставляется экспериментатором перед серией и служит «истиной»
+/// при расчёте ошибок в отчёте.
+enum ExperimentScenario { unset, owner, stranger, attack }
+
+extension ExperimentScenarioInfo on ExperimentScenario {
+  String get title => switch (this) {
+        ExperimentScenario.unset => 'не задан',
+        ExperimentScenario.owner => 'владелец',
+        ExperimentScenario.stranger => 'чужой человек',
+        ExperimentScenario.attack => 'атака: фото / экран',
+      };
+
+  String get description => switch (this) {
+        ExperimentScenario.unset =>
+          'Разметка автоматическая: принятая попытка — владелец; отклонённая, '
+              'за которой в течение 3 минут не последовал удачный вход, — чужой.',
+        ExperimentScenario.owner =>
+          'Перед камерой живой владелец эталонов — участник опыта (или хозяин '
+              'хранилища, если у опыта нет своих эталонов). Любой отказ — ложный.',
+        ExperimentScenario.stranger =>
+          'Перед камерой живой человек, которого нет в эталонах. '
+              'Любой вход — ложный.',
+        ExperimentScenario.attack =>
+          'Камере предъявляют фото или экран с лицом владельца эталонов. '
+              'Любой вход — пропущенная атака.',
+      };
+}
+
+/// Итог попытки двухэтапного входа.
+enum AttemptOutcome {
+  accepted,
+  noProfile,
+  cameraError,
+  noFace,
+  notIdentified,
+  sensorError,
+  notLive,
+  keyUnavailable,
+}
+
+extension AttemptOutcomeInfo on AttemptOutcome {
+  /// Код для CSV.
+  String get code => switch (this) {
+        AttemptOutcome.accepted => 'accepted',
+        AttemptOutcome.noProfile => 'no_profile',
+        AttemptOutcome.cameraError => 'camera_error',
+        AttemptOutcome.noFace => 'no_face',
+        AttemptOutcome.notIdentified => 'not_identified',
+        AttemptOutcome.sensorError => 'sensor_error',
+        AttemptOutcome.notLive => 'not_live',
+        AttemptOutcome.keyUnavailable => 'key_unavailable',
+      };
+
+  String get title => switch (this) {
+        AttemptOutcome.accepted => 'вход разрешён',
+        AttemptOutcome.noProfile => 'нет профиля лица',
+        AttemptOutcome.cameraError => 'камера недоступна',
+        AttemptOutcome.noFace => 'проба лица не собрана',
+        AttemptOutcome.notIdentified => 'лицо не узнано',
+        AttemptOutcome.sensorError => 'тепловизор недоступен',
+        AttemptOutcome.notLive => 'живость не подтверждена',
+        AttemptOutcome.keyUnavailable => 'ключ хранилища недоступен',
+      };
+
+  /// Отказ по технической причине — в ошибки распознавания не входит.
+  bool get isTechnical =>
+      this == AttemptOutcome.noProfile ||
+      this == AttemptOutcome.cameraError ||
+      this == AttemptOutcome.sensorError ||
+      this == AttemptOutcome.keyUnavailable;
+}
+
+/// Где сделана попытка: на экране входа или в экспериментальном режиме
+/// внутри открытой сессии.
+enum AttemptMode { login, experiment }
+
+extension AttemptModeInfo on AttemptMode {
+  String get title => switch (this) {
+        AttemptMode.login => 'вход',
+        AttemptMode.experiment => 'эксперимент',
+      };
+}
+
+/// С каким набором эталонов сравнивалось лицо.
+enum TemplateSource { profile, experiment }
+
+extension TemplateSourceInfo on TemplateSource {
+  String get title => switch (this) {
+        TemplateSource.profile => 'профиль',
+        TemplateSource.experiment => 'эталоны опыта',
+      };
+}
+
+/// Полная запись одной попытки входа — строка выгрузки эксперимента.
+class AuthAttempt {
+  AuthAttempt({
+    required this.experiment,
+    required this.attempt,
+    required this.timestamp,
+    required this.scenario,
+    required this.outcome,
+    required this.identityThreshold,
+    this.mode = AttemptMode.login,
+    this.templateSource = TemplateSource.profile,
+    this.templateCount = 0,
+    this.faceFound = false,
+    this.framesSeen = 0,
+    this.framesUsed = 0,
+    this.faceSize = 0,
+    this.yaw = 0,
+    this.pitch = 0,
+    this.roll = 0,
+    this.identityScore,
+    this.identityAccepted = false,
+    this.identityMs = 0,
+    this.livenessChecked = false,
+    this.thermalSource = '',
+    this.thermalFaceFound = false,
+    this.thermalZones = const [],
+    this.livenessPassed = false,
+    this.livenessMs = 0,
+    this.thermalMin,
+    this.thermalMax,
+    this.thermalAmbient,
+    this.totalMs = 0,
+    this.reason = '',
+  });
+
+  /// Коды зон, которые ищет тепловой детектор.
+  static const List<String> zoneCodes = [
+    'eyeL',
+    'eyeR',
+    'nose',
+    'cheekL',
+    'cheekR',
+    'mouth',
+  ];
+
+  final int experiment;
+
+  /// Порядковый номер внутри эксперимента, с 1.
+  final int attempt;
+  final DateTime timestamp;
+  final ExperimentScenario scenario;
+  final AttemptOutcome outcome;
+
+  /// Экран входа или экспериментальный режим внутри сессии.
+  final AttemptMode mode;
+
+  /// С каким набором сравнивалось лицо: профиль владельца или эталоны опыта.
+  final TemplateSource templateSource;
+  final double identityThreshold;
+  final int templateCount;
+
+  // Этап 1: идентификация по обычной камере.
+  final bool faceFound;
+  final int framesSeen;
+  final int framesUsed;
+  final double faceSize;
+  final double yaw;
+  final double pitch;
+  final double roll;
+  final double? identityScore;
+  final bool identityAccepted;
+  final int identityMs;
+
+  // Этап 2: живость по тепловизору.
+  final bool livenessChecked;
+
+  /// `sensor` — FLIR Lepton, `demo` — синтетический кадр.
+  final String thermalSource;
+  final bool thermalFaceFound;
+  final List<String> thermalZones;
+  final bool livenessPassed;
+  final int livenessMs;
+  final double? thermalMin;
+  final double? thermalMax;
+  final double? thermalAmbient;
+
+  final int totalMs;
+  final String reason;
+
+  bool get success => outcome == AttemptOutcome.accepted;
+
+  Map<String, dynamic> toJson() => {
+        'experiment': experiment,
+        'attempt': attempt,
+        'ts': timestamp.toIso8601String(),
+        'scenario': scenario.name,
+        'outcome': outcome.name,
+        'mode': mode.name,
+        'templateSource': templateSource.name,
+        'identityThreshold': identityThreshold,
+        'templates': templateCount,
+        'faceFound': faceFound,
+        'framesSeen': framesSeen,
+        'framesUsed': framesUsed,
+        'faceSize': faceSize,
+        'yaw': yaw,
+        'pitch': pitch,
+        'roll': roll,
+        'identityScore': identityScore,
+        'identityAccepted': identityAccepted,
+        'identityMs': identityMs,
+        'livenessChecked': livenessChecked,
+        'thermalSource': thermalSource,
+        'thermalFaceFound': thermalFaceFound,
+        'thermalZones': thermalZones,
+        'livenessPassed': livenessPassed,
+        'livenessMs': livenessMs,
+        'thermalMin': thermalMin,
+        'thermalMax': thermalMax,
+        'thermalAmbient': thermalAmbient,
+        'totalMs': totalMs,
+        'reason': reason,
+      };
+
+  factory AuthAttempt.fromJson(Map<String, dynamic> json) {
+    double? d(String key) => (json[key] as num?)?.toDouble();
+    return AuthAttempt(
+      experiment: json['experiment'] as int? ?? 0,
+      attempt: json['attempt'] as int? ?? 0,
+      timestamp: DateTime.parse(json['ts'] as String),
+      scenario: ExperimentScenario.values.firstWhere(
+        (s) => s.name == json['scenario'],
+        orElse: () => ExperimentScenario.unset,
+      ),
+      outcome: AttemptOutcome.values.firstWhere(
+        (o) => o.name == json['outcome'],
+        orElse: () => AttemptOutcome.notIdentified,
+      ),
+      mode: AttemptMode.values.firstWhere(
+        (m) => m.name == json['mode'],
+        orElse: () => AttemptMode.login,
+      ),
+      templateSource: TemplateSource.values.firstWhere(
+        (s) => s.name == json['templateSource'],
+        orElse: () => TemplateSource.profile,
+      ),
+      identityThreshold: d('identityThreshold') ?? 0,
+      templateCount: json['templates'] as int? ?? 0,
+      faceFound: json['faceFound'] as bool? ?? false,
+      framesSeen: json['framesSeen'] as int? ?? 0,
+      framesUsed: json['framesUsed'] as int? ?? 0,
+      faceSize: d('faceSize') ?? 0,
+      yaw: d('yaw') ?? 0,
+      pitch: d('pitch') ?? 0,
+      roll: d('roll') ?? 0,
+      identityScore: d('identityScore'),
+      identityAccepted: json['identityAccepted'] as bool? ?? false,
+      identityMs: json['identityMs'] as int? ?? 0,
+      livenessChecked: json['livenessChecked'] as bool? ?? false,
+      thermalSource: json['thermalSource'] as String? ?? '',
+      thermalFaceFound: json['thermalFaceFound'] as bool? ?? false,
+      thermalZones: [
+        for (final z in (json['thermalZones'] as List? ?? const [])) '$z',
+      ],
+      livenessPassed: json['livenessPassed'] as bool? ?? false,
+      livenessMs: json['livenessMs'] as int? ?? 0,
+      thermalMin: d('thermalMin'),
+      thermalMax: d('thermalMax'),
+      thermalAmbient: d('thermalAmbient'),
+      totalMs: json['totalMs'] as int? ?? 0,
+      reason: json['reason'] as String? ?? '',
+    );
+  }
 }
 
 /// Счётчики использования разделов хранилища.

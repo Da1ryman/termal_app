@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -57,13 +58,17 @@ class _FilesPageState extends State<FilesPage> {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _importing = true);
     try {
-      final picked = await FilePicker.pickFiles();
-      if (picked.isEmpty) return;
+      final res = await FilePicker.pickFiles(allowMultiple: true, withData: true);
+      if (res == null || res.files.isEmpty) {
+        setState(() => _importing = false);
+        return;
+      }
 
       var added = 0;
       var totalBytes = 0;
-      for (final f in picked) {
-        final Uint8List bytes = await f.readAsBytes();
+      for (final f in res.files) {
+        final Uint8List? bytes = f.bytes ?? (f.path != null ? await File(f.path!).readAsBytes() : null);
+        if (bytes == null) continue;
         await controller.importFile(f.name, bytes);
         added++;
         totalBytes += bytes.length;
@@ -73,13 +78,13 @@ class _FilesPageState extends State<FilesPage> {
           content: Text(
             added == 0
                 ? 'Не удалось прочитать выбранные файлы'
-                : 'Зашифровано ${Fmt.count(added, 'файл', 'файла', 'файлов')} '
+                : 'Сохранено ${Fmt.count(added, 'файл', 'файла', 'файлов')} '
                     '(${Fmt.bytes(totalBytes)})',
           ),
         ),
       );
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Импорт не удался: $e')));
+      messenger.showSnackBar(SnackBar(content: Text('Ошибка импорта: $e')));
     } finally {
       if (mounted) setState(() => _importing = false);
     }

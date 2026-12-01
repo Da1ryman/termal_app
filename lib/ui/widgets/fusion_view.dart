@@ -1,25 +1,27 @@
-import 'dart:typed_data';
-
-import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
+import '../../thermal/face_features.dart';
+import '../../thermal/face_thermal_mapper.dart';
 import '../../thermal/thermal_frame.dart';
+import '../../thermal/thermal_service.dart';
+import 'face_thermal_overlay.dart';
+import 'live_picture.dart';
 import 'thermal_view.dart';
 
-/// Совмещённый кадр: снизу — видимый диапазон (живой видоискатель или
-/// сделанный снимок), сверху — термограмма с регулируемой прозрачностью.
+/// Показ теплового кадра: либо целиком, либо спроецированным на контуры лица.
 ///
-/// Поля зрения объективов не совпадают (у Lepton 3.5 оно уже), поэтому
-/// тепловой слой масштабируется коэффициентом [zoom] — его пользователь
-/// подбирает один раз под своё устройство.
+/// Камеры видимого диапазона в приложении нет — источник изображения ровно
+/// один, тепловизор, поэтому «совмещение» здесь означает наложение
+/// термограммы на найденные по ней же анатомические зоны.
 class FusionView extends StatelessWidget {
   const FusionView({
     super.key,
     this.frame,
-    this.photo,
-    this.preview,
-    this.opacity = 0.65,
+    this.faceFeatures,
+    this.faceAnalysis,
+    this.maskToFace = false,
+    this.opacity = 1.0,
     this.zoom = 1.0,
     this.paletteIndex = 0,
     this.smoothing = true,
@@ -27,14 +29,18 @@ class FusionView extends StatelessWidget {
     this.showMarkers = true,
     this.interactive = true,
     this.placeholder,
+    this.picture,
     this.borderRadius = 20,
   });
 
   final ThermalFrame? frame;
-  final Uint8List? photo;
 
-  /// Живой видоискатель камеры (когда снимок ещё не сделан).
-  final CameraController? preview;
+  /// Зоны лица, найденные по тепловому кадру.
+  final DetectedFaceFeatures? faceFeatures;
+  final FaceThermalAnalysis? faceAnalysis;
+
+  /// Показывать только область лица (маску), а не весь кадр.
+  final bool maskToFace;
 
   final double opacity;
   final double zoom;
@@ -44,14 +50,19 @@ class FusionView extends StatelessWidget {
   final bool showMarkers;
   final bool interactive;
   final Widget? placeholder;
+
+  /// Живой кадр тепловизора. Показывается под тепловым слоем и заменяет
+  /// заглушку, пока снимок ещё не сделан.
+  final ThermalPicture? picture;
   final double borderRadius;
 
   @override
   Widget build(BuildContext context) {
     final thermal = frame;
-    final aspect = thermal == null || thermal.height == 0
-        ? 4 / 3
-        : thermal.width / thermal.height;
+    final live = picture;
+    final aspect = thermal != null && thermal.height != 0
+        ? thermal.width / thermal.height
+        : (live != null ? live.aspectRatio : 4 / 3);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
@@ -60,59 +71,43 @@ class FusionView extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _visibleLayer(),
+            if (live != null)
+              Positioned.fill(child: LivePicture(bytes: live.bytes))
+            else
+              placeholder ?? Container(color: AppColors.bgAlt),
             if (thermal != null)
-              Opacity(
-                // Без снимка видимого диапазона тепловой слой показывается
-                // полностью — прозрачность имеет смысл только при совмещении.
-                opacity: _hasVisible ? opacity.clamp(0.0, 1.0) : 1.0,
-                child: Transform.scale(
-                  scale: zoom,
-                  child: ThermalView(
-                    frame: thermal,
+              if (maskToFace && faceFeatures != null && faceFeatures!.hasFace)
+                Positioned.fill(
+                  child: FaceThermalOverlayView(
+                    features: faceFeatures!,
+                    thermalFrame: thermal,
+                    analysis: faceAnalysis,
+                    opacity: opacity.clamp(0.0, 1.0),
                     paletteIndex: paletteIndex,
-                    smoothing: smoothing,
-                    showGrid: showGrid,
-                    showMarkers: showMarkers,
-                    interactive: interactive,
-                    borderRadius: 0,
+                    maskMode: ThermalFaceMaskMode.faceMask,
+                    isFrontCamera: false,
+                  ),
+                )
+              else
+                Opacity(
+                  opacity: opacity.clamp(0.0, 1.0),
+                  child: Transform.scale(
+                    scale: zoom,
+                    child: ThermalView(
+                      frame: thermal,
+                      paletteIndex: paletteIndex,
+                      smoothing: smoothing,
+                      showGrid: showGrid,
+                      showMarkers: showMarkers,
+                      interactive: interactive,
+                      borderRadius: 0,
+                    ),
                   ),
                 ),
-              ),
           ],
         ),
       ),
     );
-  }
-
-  bool get _hasVisible => photo != null || preview != null;
-
-  Widget _visibleLayer() {
-    final shot = photo;
-    if (shot != null) {
-      return Image.memory(
-        shot,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => Container(color: AppColors.bgAlt),
-      );
-    }
-
-    final camera = preview;
-    if (camera != null && camera.value.isInitialized) {
-      // Видоискатель растягивается по кадру термограммы, чтобы сцена
-      // совпадала по границам, а не по соотношению сторон камеры.
-      return FittedBox(
-        fit: BoxFit.cover,
-        child: SizedBox(
-          width: camera.value.previewSize?.height ?? 480,
-          height: camera.value.previewSize?.width ?? 640,
-          child: CameraPreview(camera),
-        ),
-      );
-    }
-
-    return placeholder ?? Container(color: AppColors.bgAlt);
   }
 }
 
@@ -124,6 +119,9 @@ class FusionControls extends StatelessWidget {
     required this.zoom,
     required this.onOpacity,
     required this.onZoom,
+    this.hasFace = false,
+    this.maskToFace = false,
+    this.onToggleMask,
     this.onCommit,
   });
 
@@ -131,12 +129,46 @@ class FusionControls extends StatelessWidget {
   final double zoom;
   final ValueChanged<double> onOpacity;
   final ValueChanged<double> onZoom;
+  final bool hasFace;
+  final bool maskToFace;
+  final ValueChanged<bool>? onToggleMask;
   final VoidCallback? onCommit;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
+        if (hasFace) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceHi.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.stroke),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.face_retouching_natural, size: 18, color: AppColors.mint),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Маска по контуру лица',
+                    style: TextStyle(fontSize: 12.5, color: AppColors.text),
+                  ),
+                ),
+                Switch.adaptive(
+                  value: maskToFace,
+                  activeTrackColor: AppColors.mint,
+                  onChanged: (val) {
+                    onToggleMask?.call(val);
+                    onCommit?.call();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
         _row(
           icon: Icons.opacity,
           label: 'Тепло',

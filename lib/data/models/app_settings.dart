@@ -1,3 +1,5 @@
+import 'stats.dart';
+
 /// Пользовательские настройки. Лежат внутри зашифрованного контейнера.
 class AppSettings {
   AppSettings({
@@ -11,6 +13,8 @@ class AppSettings {
     this.frontCamera = false,
     this.fusionOpacity = 0.65,
     this.thermalZoom = 1.0,
+    this.identityThreshold = 0.95,
+    this.experimentScenario = ExperimentScenario.unset,
   });
 
   /// Индекс тепловой палитры (Ironbow, Arctic, Rainbow, Grayscale, Lava).
@@ -22,8 +26,15 @@ class AppSettings {
   /// Демо-источник кадров — когда физический сенсор недоступен.
   bool demoMode;
 
-  /// Порог косинусной близости для принятия решения моделью.
+  /// Порог тепловой модели распознавания. Во входе больше не участвует:
+  /// остался для самопроверки термограмм и старых журналов.
   double matchThreshold;
+
+  /// Порог схожести геометрии лица для первого этапа входа.
+  double identityThreshold;
+
+  /// Сценарий текущей серии попыток — «истина» для разметки в отчёте.
+  ExperimentScenario experimentScenario;
 
   bool showGrid;
   bool smoothing;
@@ -52,6 +63,8 @@ class AppSettings {
         'frontCamera': frontCamera,
         'fusionOpacity': fusionOpacity,
         'thermalZoom': thermalZoom,
+        'identityThreshold': identityThreshold,
+        'experimentScenario': experimentScenario.name,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -65,5 +78,11 @@ class AppSettings {
         frontCamera: json['frontCamera'] as bool? ?? false,
         fusionOpacity: (json['fusionOpacity'] as num?)?.toDouble() ?? 0.65,
         thermalZoom: (json['thermalZoom'] as num?)?.toDouble() ?? 1.0,
+        identityThreshold:
+            (json['identityThreshold'] as num?)?.toDouble() ?? 0.95,
+        experimentScenario: ExperimentScenario.values.firstWhere(
+          (s) => s.name == json['experimentScenario'],
+          orElse: () => ExperimentScenario.unset,
+        ),
       );
 }

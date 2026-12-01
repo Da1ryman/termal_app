@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
+import 'experiments_page.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
 import 'settings_page.dart';
-import 'thermal_page.dart';
 
 /// Каркас разблокированного приложения: четыре раздела и нижняя навигация.
 class HomeShell extends StatefulWidget {
@@ -17,11 +17,22 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
+  /// Разделы строятся при первом открытии и дальше живут в IndexedStack:
+  /// вход не платит за сборку тех вкладок, которые ещё не открывали.
+  final List<bool> _visited = [true, false, false, false];
+
   static const _tabs = [
-    (icon: Icons.thermostat, label: 'Термограф'),
+    (icon: Icons.science_outlined, label: 'Опыты'),
     (icon: Icons.folder_special_outlined, label: 'Файлы'),
     (icon: Icons.sticky_note_2_outlined, label: 'Заметки'),
     (icon: Icons.tune, label: 'Настройки'),
+  ];
+
+  static const List<Widget> _pages = [
+    ExperimentsPage(),
+    FilesPage(),
+    NotesPage(),
+    SettingsPage(),
   ];
 
   @override
@@ -30,17 +41,22 @@ class _HomeShellState extends State<HomeShell> {
       extendBody: true,
       body: IndexedStack(
         index: _index,
-        children: const [
-          ThermalPage(),
-          FilesPage(),
-          NotesPage(),
-          SettingsPage(),
+        children: [
+          for (var i = 0; i < _pages.length; i++)
+            // Скрытые вкладки не тикают анимациями.
+            TickerMode(
+              enabled: i == _index,
+              child: _visited[i] ? _pages[i] : const SizedBox.shrink(),
+            ),
         ],
       ),
       bottomNavigationBar: _NavBar(
         index: _index,
         items: _tabs,
-        onChanged: (i) => setState(() => _index = i),
+        onChanged: (i) => setState(() {
+          _index = i;
+          _visited[i] = true;
+        }),
       ),
     );
   }

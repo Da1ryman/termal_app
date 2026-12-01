@@ -56,16 +56,20 @@ class _Gate extends StatefulWidget {
 
 class _GateState extends State<_Gate> with WidgetsBindingObserver {
   DateTime? _backgroundedAt;
+  late final VaultController _controller;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _controller = context.read<VaultController>();
+    _controller.startPreview();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _controller.stopPreview();
     super.dispose();
   }
 
@@ -74,9 +78,6 @@ class _GateState extends State<_Gate> with WidgetsBindingObserver {
     final controller = context.read<VaultController>();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _backgroundedAt = DateTime.now();
-      // Камеру нельзя удерживать в фоне: система всё равно отберёт её,
-      // а видоискатель после возврата останется чёрным.
-      controller.stopCamera();
     } else if (state == AppLifecycleState.resumed) {
       final since = _backgroundedAt;
       _backgroundedAt = null;

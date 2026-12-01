@@ -2,17 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/vault_controller.dart';
-import '../../core/format.dart';
+import '../../core/app_logger.dart';
 import '../../core/theme.dart';
-import '../../thermal/recognition_service.dart';
 import '../widgets/aurora_background.dart';
-import '../widgets/fusion_view.dart';
+import '../widgets/auth_viewfinder.dart';
+import '../widgets/camera_viewfinder.dart';
 import '../widgets/glass_card.dart';
 import '../widgets/gradient_button.dart';
 
-/// Первый запуск: вместо пароля владелец регистрирует тепловой профиль.
-/// Нужно несколько эталонов — модель усредняет их и терпимее относится
-/// к ракурсу и температуре помещения.
+/// Первый запуск: владелец регистрирует профиль лица.
+///
+/// Эталоны снимаются по видеопотоку обычной камеры — той же, что потом
+/// идентифицирует при входе. Тепловизор здесь не нужен: он проверяет
+/// живость уже на входе.
 class EnrollPage extends StatefulWidget {
   const EnrollPage({super.key});
 
@@ -21,27 +23,28 @@ class EnrollPage extends StatefulWidget {
 }
 
 class _EnrollPageState extends State<EnrollPage> {
-  /// Пять эталонов — измеренный минимум, при котором владельца
-  /// перестаёт отклонять собственная модель.
-  static const int requiredSamples = 5;
-
   bool _busy = false;
-  bool _cameraReady = false;
   String? _error;
   String? _hint;
-  double _lastQuality = 0;
+
+  /// Ссылка берётся заранее: в dispose() обращаться к предкам уже нельзя.
+  late final VaultController _controller;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _prepare());
+    _controller = context.read<VaultController>();
+    AppLogger.step('UI', 'Экран регистрации профиля лица');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _controller.beginEnrollment();
+      _controller.startCamera();
+    });
   }
 
-  Future<void> _prepare() async {
-    final controller = context.read<VaultController>();
-    await controller.beginEnrollment();
-    final ok = await controller.startCamera();
-    if (mounted) setState(() => _cameraReady = ok);
+  @override
+  void dispose() {
+    _controller.stopCamera();
+    super.dispose();
   }
 
   Future<void> _capture() async {
@@ -51,28 +54,20 @@ class _EnrollPageState extends State<EnrollPage> {
       _error = null;
       _hint = null;
     });
+
     try {
-      final capture = await controller.captureAndRemember();
-      final signature = controller.recognizer.extract(capture.frame);
-      _lastQuality = signature.quality;
-
-      if (signature.quality < 0.35) {
-        setState(() {
-          _busy = false;
-          _hint = 'Кадр не годится для эталона (качество '
-              '${Fmt.percent(signature.quality, digits: 0)}). Подойдите ближе, '
-              'уберите из кадра горячие предметы и повторите.';
-        });
-        return;
-      }
-
-      await controller.enrollFrame(capture.frame);
+      final probe = await controller.enrollFace();
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _hint = controller.bio.count >= requiredSamples
-            ? 'Эталонов достаточно. Можно открывать хранилище.'
-            : 'Эталон принят. Слегка поменяйте ракурс и снимите ещё.';
+        if (!probe.ok) {
+          _hint = probe.failureReason;
+        } else if (controller.bio.faceCount >= VaultController.requiredSamples) {
+          _hint = 'Эталонов достаточно — можно открывать хранилище.';
+        } else {
+          _hint = 'Эталон принят. Слегка измените положение головы, оставаясь '
+              'в анфас, и снимите ещё.';
+        }
       });
     } catch (e) {
       if (!mounted) return;
@@ -83,30 +78,25 @@ class _EnrollPageState extends State<EnrollPage> {
     }
   }
 
-  Future<void> _finish() async {
-    final controller = context.read<VaultController>();
-    await controller.finishEnrollment();
-  }
-
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<VaultController>();
-    final samples = controller.bio.count;
-    final enough = samples >= requiredSamples;
+    final samples = controller.bio.faceCount;
+    final enough = samples >= VaultController.requiredSamples;
 
     return Scaffold(
       body: AuroraBackground(
         child: SafeArea(
-          child: ListView(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-            children: [
-              ConstrainedBox(
+            child: Center(
+              child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 460),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'Тепловой профиль',
+                      'Профиль лица',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 25,
@@ -116,12 +106,15 @@ class _EnrollPageState extends State<EnrollPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
-                      'Пароля в приложении нет: хранилище открывает только '
-                      'ваша тепловая сигнатура. Снимите пять эталонов — '
-                      'камера помогает навестись, распознавание идёт по теплу.',
+                    Text(
+                      'Хранилище открывается в два этапа: тепловизор '
+                      'подтверждает, что перед ним живой человек, затем обычная '
+                      'камера узнаёт вас по лицу. Снимите '
+                      '${VaultController.requiredSamples} '
+                      'эталонов тыловой камерой — смотрите прямо в объектив '
+                      'с расстояния 30–50 см.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13,
                         height: 1.5,
                         color: AppColors.textDim,
@@ -134,52 +127,17 @@ class _EnrollPageState extends State<EnrollPage> {
                       highlighted: enough,
                       child: Column(
                         children: [
-                          FusionView(
-                            frame: controller.lastFrame,
-                            photo: controller.lastPhoto,
-                            preview: controller.lastFrame == null
-                                ? controller.camera.controller
-                                : null,
-                            opacity: controller.settings.fusionOpacity,
-                            zoom: controller.settings.thermalZoom,
-                            paletteIndex: controller.settings.paletteIndex,
-                            smoothing: controller.settings.smoothing,
-                            showMarkers: false,
-                            interactive: false,
-                            placeholder: const _Aim(),
-                          ),
+                          AuthViewfinder(controller: controller),
+                          const SizedBox(height: 12),
+                          FaceHint(observations: controller.observations),
                           const SizedBox(height: 14),
                           _SampleDots(
-                            done: samples.clamp(0, requiredSamples),
-                            total: requiredSamples,
-                            extra: samples > requiredSamples
-                                ? samples - requiredSamples
+                            done: samples.clamp(0, VaultController.requiredSamples),
+                            total: VaultController.requiredSamples,
+                            extra: samples > VaultController.requiredSamples
+                                ? samples - VaultController.requiredSamples
                                 : 0,
                           ),
-                          if (_lastQuality > 0) ...[
-                            const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Pill(
-                                  'качество кадра '
-                                  '${Fmt.percent(_lastQuality, digits: 0)}',
-                                  color: _lastQuality >= 0.35
-                                      ? AppColors.mint
-                                      : AppColors.amber,
-                                  icon: Icons.blur_on,
-                                ),
-                                const SizedBox(width: 8),
-                                Pill(
-                                  _cameraReady ? 'камера + тепло' : 'только тепло',
-                                  color: _cameraReady
-                                      ? AppColors.cold
-                                      : AppColors.textFaint,
-                                  icon: Icons.camera_outlined,
-                                ),
-                              ],
-                            ),
-                          ],
                         ],
                       ),
                     ),
@@ -190,13 +148,11 @@ class _EnrollPageState extends State<EnrollPage> {
                     if (_error != null) ...[
                       const SizedBox(height: 14),
                       _Note(text: _error!, color: AppColors.danger),
-                      const SizedBox(height: 10),
-                      _DemoSwitch(controller: controller),
                     ],
                     const SizedBox(height: 18),
                     GradientButton(
                       label: samples == 0 ? 'Снять эталон' : 'Снять ещё эталон',
-                      icon: Icons.camera_outlined,
+                      icon: Icons.face_retouching_natural,
                       loading: _busy,
                       onPressed: _busy ? null : _capture,
                     ),
@@ -206,40 +162,27 @@ class _EnrollPageState extends State<EnrollPage> {
                         label: 'Открыть хранилище',
                         icon: Icons.lock_open_rounded,
                         color: AppColors.mint,
-                        onPressed: _finish,
+                        onPressed: () => controller.finishEnrollment(),
                       ),
                     ],
+                    const SizedBox(height: 14),
+                    _DemoSwitch(controller: controller),
                     const SizedBox(height: 18),
-                    const _KeyNotice(),
+                    const Text(
+                      'Эталоны — это векторы пропорций лица, а не снимки: '
+                      'изображения в профиле не сохраняются.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textFaint,
+                        height: 1.45,
+                      ),
+                    ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Aim extends StatelessWidget {
-  const _Aim();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: AppColors.bgAlt,
-      child: const Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.center_focus_weak, size: 44, color: AppColors.textFaint),
-            SizedBox(height: 10),
-            Text(
-              'Лицо в кадре, 30–50 см от устройства',
-              style: TextStyle(fontSize: 12.5, color: AppColors.textFaint),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -262,9 +205,9 @@ class _SampleDots extends StatelessWidget {
           final filled = i < done;
           return AnimatedContainer(
             duration: const Duration(milliseconds: 260),
-            margin: const EdgeInsets.symmetric(horizontal: 5),
-            width: filled ? 34 : 12,
-            height: 12,
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            width: filled ? 28 : 11,
+            height: 11,
             decoration: BoxDecoration(
               color: filled ? AppColors.mint : AppColors.surfaceHi,
               borderRadius: BorderRadius.circular(6),
@@ -317,9 +260,9 @@ class _Note extends StatelessWidget {
   }
 }
 
-/// Если тепловизора нет (другое устройство, эмулятор), профиль можно
-/// зарегистрировать на синтетических кадрах — но только здесь, до создания
-/// профиля: на экране входа такой переключатель был бы дырой в защите.
+/// Если тепловизора нет (эмулятор, другое устройство), живость на входе
+/// можно проверять по синтетическим кадрам. Переключатель доступен только
+/// здесь, до создания профиля: на экране входа он был бы дырой в защите.
 class _DemoSwitch extends StatelessWidget {
   const _DemoSwitch({required this.controller});
   final VaultController controller;
@@ -331,65 +274,27 @@ class _DemoSwitch extends StatelessWidget {
       child: Row(
         children: [
           const Expanded(
-            child: Text(
-              'Демо-источник кадров',
-              style: TextStyle(fontSize: 13, color: AppColors.textDim),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Демо-источник тепловых кадров',
+                  style: TextStyle(fontSize: 13, color: AppColors.textDim),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  'Для проверки живости без тепловизора',
+                  style: TextStyle(fontSize: 11, color: AppColors.textFaint),
+                ),
+              ],
             ),
           ),
           Switch(
             value: controller.settings.demoMode,
-            onChanged: (v) {
-              controller.settings.demoMode = v;
-              controller.saveSettings();
-            },
+            onChanged: controller.setDemoMode,
           ),
         ],
       ),
-    );
-  }
-}
-
-class _KeyNotice extends StatelessWidget {
-  const _KeyNotice();
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = context.watch<VaultController>();
-    return Column(
-      children: [
-        Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            const Pill('AES-256-GCM', color: AppColors.mint, icon: Icons.lock),
-            Pill(
-              controller.vault.deviceKey.isHardwareBacked
-                  ? 'Ключ в железе'
-                  : 'Ключ на устройстве',
-              color: controller.vault.deviceKey.isHardwareBacked
-                  ? AppColors.cold
-                  : AppColors.amber,
-              icon: Icons.memory,
-            ),
-            const Pill('Только офлайн', color: AppColors.amber, icon: Icons.wifi_off),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Text(
-          'Ключ шифрования заворачивает само устройство '
-          '(${controller.vault.deviceKey.description}), а распознавание решает, '
-          'отдавать ли его приложению. Пароля для восстановления нет: '
-          'при сбросе профиля или потере устройства данные не вернуть — '
-          '${RecognitionService.maxTemplates > 0 ? 'держите важное в копии' : ''}.',
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 11.5,
-            color: AppColors.textFaint,
-            height: 1.45,
-          ),
-        ),
-      ],
     );
   }
 }

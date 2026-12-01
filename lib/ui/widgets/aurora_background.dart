@@ -6,10 +6,16 @@ import '../../core/theme.dart';
 
 /// Медленно дышащие тепловые пятна на тёмном фоне — фон экрана входа.
 class AuroraBackground extends StatefulWidget {
-  const AuroraBackground({super.key, required this.child, this.intensity = 1});
+  const AuroraBackground({
+    super.key,
+    required this.child,
+    this.intensity = 1,
+    this.animated = true,
+  });
 
   final Widget child;
   final double intensity;
+  final bool animated;
 
   @override
   State<AuroraBackground> createState() => _AuroraBackgroundState();
@@ -17,42 +23,56 @@ class AuroraBackground extends StatefulWidget {
 
 class _AuroraBackgroundState extends State<AuroraBackground>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 18),
-  )..repeat();
+  AnimationController? _c;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animated) {
+      _c = AnimationController(
+        vsync: this,
+        duration: const Duration(seconds: 18),
+      )..repeat();
+    }
+  }
 
   @override
   void dispose() {
-    _c.dispose();
+    _c?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    // Фон перерисовывается каждый кадр анимации. Отдельные слои не дают
+    // этой перерисовке задеть содержимое экрана, а painter слушает
+    // анимацию сам — без перестройки виджетов на каждом тике.
+    final c = _c;
     return Stack(
       children: [
         Positioned.fill(
-          child: AnimatedBuilder(
-            animation: _c,
-            builder: (context, _) => CustomPaint(
-              painter: _AuroraPainter(_c.value, widget.intensity),
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: widget.animated && c != null
+                  ? _AuroraPainter(c, widget.intensity)
+                  : _AuroraPainter(const AlwaysStoppedAnimation(0.2), widget.intensity),
             ),
           ),
         ),
-        Positioned.fill(child: widget.child),
+        Positioned.fill(child: RepaintBoundary(child: widget.child)),
       ],
     );
   }
 }
 
 class _AuroraPainter extends CustomPainter {
-  _AuroraPainter(this.t, this.intensity);
-  final double t;
+  _AuroraPainter(this.animation, this.intensity) : super(repaint: animation);
+  final Animation<double> animation;
   final double intensity;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final t = animation.value;
     canvas.drawRect(Offset.zero & size, Paint()..color = AppColors.bg);
 
     void blob(double phase, Color color, double radius, double alpha) {
@@ -77,5 +97,6 @@ class _AuroraPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _AuroraPainter old) => old.t != t;
+  bool shouldRepaint(covariant _AuroraPainter old) =>
+      old.animation != animation || old.intensity != intensity;
 }
